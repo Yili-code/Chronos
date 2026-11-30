@@ -1616,7 +1616,10 @@ def test_booked_edit_bypasses_other_proposal_and_preserves_progress(setup):
     event['start']['dateTime'], event['end']['dateTime'] = changed['start'], changed['end']
     calendar.agenda.return_value = [event, {**event, 'id': 'fixed'}]
     reply = asyncio.run(planner.revise(task['id'], 'booked', '10/19 14:30 30', NOW))
-    assert 'conflicts' in reply
+    message = reply['messages'][0]
+    assert '重疊' in message['text']
+    assert message['learning_edit']['original'] == changed['start']
+    assert message['learning_edit']['choices']
     calendar.move_event.assert_not_awaited()
 
 
