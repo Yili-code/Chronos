@@ -157,7 +157,7 @@ async def apply(planner, task, state, now):
     if state.get('task_slot'):
         from .task_slot import validate_target
         validate_target(planner, state)
-    if state.get('study_revision') or (additions and not state.get('revision_queued')):
+    if state.get('study_revision') or (state.get('task_reflow') and additions and not state.get('revision_queued')):
         from .study_revision import validate_additions
         validate_additions(planner, state)
     marker = state["token"]
