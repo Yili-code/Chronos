@@ -181,7 +181,11 @@ async def reschedule(planner, task_id, token, instruction, now, *, update_id=Non
             reason = ('與 ' + '、'.join(conflicts[:4]) + ' 重疊。') if conflicts else (
                 '指定時段不符合截止時間、工作時段、保留時段或每日工時限制。')
             result = await adjustment_card(planner, task, state, now, requested_day=start.date())
-            result['messages'][0]['text'] = f"{start:%m/%d %H:%M}–{end:%H:%M} {reason}\n\n" + result['messages'][0]['text']
+            begin, stop = window or (start, end)
+            if window:
+                reason = '指定範圍沒有符合工時與排程限制的空檔。'
+            message = result['messages'][0]
+            message['text'] = f"{begin:%m/%d %H:%M}–{stop:%m/%d %H:%M} {reason}原安排沒有變更。\n\n" + message['text']
             return result
     def reserve():
         current_task = planner.db.get_task(task_id)

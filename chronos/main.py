@@ -1127,7 +1127,7 @@ async def telegram_webhook(request: Request, x_telegram_bot_api_secret_token: st
                     reply = {'messages': [{**part, 'resolved_learning_prompt_ids': [prompt_id]} for part in parts]}
             receipt = db.process_update(update_id, lambda: reply)
         await deliver_learning_reply(chat_id, update_id, receipt)
-        if settings.enable_learning_calendar:
+        if settings.enable_learning_calendar and not receipt["delivered"]:
             try:
                 await learning_calendar().tick()
             except CalendarError:
