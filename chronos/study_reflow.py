@@ -157,15 +157,27 @@ async def apply(planner, task, state, now):
     if state.get('task_slot'):
         from .task_slot import validate_target
         validate_target(planner, state)
-    if state.get('study_revision'):
+    if state.get('study_revision') or (additions and not state.get('revision_queued')):
         from .study_revision import validate_additions
         validate_additions(planner, state)
     marker = state["token"]
     # Re-read every event before the first write. Changed events invalidate approval.
     current = {}
     tasks = {t["id"]: t for t in planner.db.list_open_tasks()}
+    agenda = None
+    if state.get('task_reflow'):
+        begin = min(datetime.fromisoformat(value) for value in [
+            state['start'], *(m['old_start'] for m in moves), *(m['start'] for m in [*moves, *additions])])
+        end = max(datetime.fromisoformat(value) for value in [
+            state['end'], *(m['old_end'] for m in moves), *(m['end'] for m in [*moves, *additions])])
+        agenda = await planner.calendar.agenda(begin, end, deduplicate=False)
+        primary = planner.settings.calendar_id.casefold()
+        account = planner.settings.calendar_account.casefold()
+        writable_sources = {primary, 'primary'} if primary == account else {primary}
+        owned = {event['id']: event for event in agenda
+                 if event.get('_calendar_id', '').casefold() in writable_sources}
     for move in moves:
-        event = await planner.calendar.event(move["event_id"])
+        event = owned.get(move['event_id']) if agenda is not None else await planner.calendar.event(move['event_id'])
         props = (event or {}).get("extendedProperties", {}).get("private", {})
         applied = props.get("chronosReflow") == marker
         desired = (datetime.fromisoformat(move["start"]), datetime.fromisoformat(move["end"]))
@@ -185,10 +197,15 @@ async def apply(planner, task, state, now):
             if (not saved or saved.get("token") != move["task_token"] or saved["status"] != "scheduled"
                     or move["task_snapshot"] != task_fields(tasks.get(move["task_id"], {}))):
                 raise ReflowReviewError("A study booking changed. Reflow paused; check /plan.")
+        if state.get('task_reflow'):
+            from .replan_time import booking_locked
+            if booking_locked(event, saved) or (not applied and not verified_booking(
+                    event, planner.settings, move['task_id'], saved)):
+                raise ReflowReviewError('A Chronos booking is locked or changed. Prepare a fresh proposal.')
         if state.get('study_revision') and not applied and saved != state['revision_states'][str(move['task_id'])]:
             raise ReflowReviewError('A study record changed. Prepare a fresh proposal.')
         current[move["event_id"]] = event
-    days = {state["start"][:10]} | {m[k][:10] for m in moves for k in ("old_start", "start")}
+    days = {state["start"][:10]} | {m[k][:10] for m in moves for k in ("old_start", "start")} | {a["start"][:10] for a in additions}
     budgets = {day: dict(planner.db.get_task_action_state("learning:day:" + day) or {}) for day in days}
     for move in moves:
         if move["task_id"] is not None:
@@ -207,8 +224,9 @@ async def apply(planner, task, state, now):
     # Check destinations against all calendars again, including overlapping fixed events.
     begin = min((datetime.fromisoformat(m["start"]) for m in [*moves, *additions]),default=datetime.fromisoformat(state["start"]))
     end = max((datetime.fromisoformat(m["end"]) for m in [*moves, *additions]),default=datetime.fromisoformat(state["end"]))
-    agenda = await planner.calendar.agenda(min(begin, datetime.fromisoformat(state["start"])),
-                                           max(end, datetime.fromisoformat(state["end"])))
+    if agenda is None:
+        agenda = await planner.calendar.agenda(min(begin, datetime.fromisoformat(state["start"])),
+                                               max(end, datetime.fromisoformat(state["end"])))
     moving_ids = {m["event_id"] for m in moves}
     nonmoving_events = [(e, bounds(e, planner.settings.tz)) for e in agenda if not (
         e.get("id") in moving_ids and e.get("_calendar_id", "").casefold() in
@@ -216,7 +234,7 @@ async def apply(planner, task, state, now):
          "primary" if planner.settings.calendar_id.casefold() == planner.settings.calendar_account.casefold()
          else planner.settings.calendar_id.casefold()})]
     fixed_events = [(event, window) for event, window in nonmoving_events
-                    if event.get("transparency") != "transparent"]
+                    if event.get("transparency") != "transparent" and event.get('status') != 'cancelled']
     fixed = [window for _, window in fixed_events]
     if state.get('owner_window'):
         from .nightly_planning import class_blocks
@@ -248,18 +266,24 @@ async def apply(planner, task, state, now):
             raise ReflowReviewError("A reviewed destination is now busy or has passed. Reflow paused; check /plan.")
     if state.get('revision_breaks') and any(overlaps(datetime.fromisoformat(s['start']),datetime.fromisoformat(s['end']),fixed) for s in state['revision_breaks']):
         raise ReflowReviewError('A reviewed rest break is now busy. Prepare a fresh proposal.')
-    if state.get('study_revision') or state.get('task_slot'):
+    if state.get('study_revision') or state.get('task_slot') or state.get('task_reflow'):
         from .learning_calendar import find_slot
         from .backward_planning import reserved_windows
         from .nightly_planning import state_window
         pending = []
         affected = {m['task_id'] for m in [*moves, *additions]}
+        pending_statuses = {'creating'} if state.get('task_reflow') else {'queued', 'planning', 'proposed', 'editing', 'creating'}
         for i in tasks:
             saved = planner.get(i) or {}
             source = state_window(saved)
-            if i not in affected and saved.get('status') in {'queued', 'planning', 'proposed', 'editing', 'creating'} and source.get('start') and source.get('end'):
+            if i not in affected and saved.get('status') in pending_statuses and source.get('start') and source.get('end'):
                 pending.append(tuple(datetime.fromisoformat(source[k]) for k in ('start', 'end')))
         occupied = [*fixed, *reserved_windows(planner.db), *pending]
+        if state.get('task_reflow'):
+            from .planning_holds import windows as held_windows
+            occupied.extend(held_windows(planner.db))
+            if state['task_reflow'] == 'exclude':
+                occupied.append(tuple(datetime.fromisoformat(state[k]) for k in ('start', 'end')))
         for item in [*moves, *additions]:
             a, b = (datetime.fromisoformat(item[k]) for k in ('start', 'end'))
             minutes = int((b-a).total_seconds()/60)

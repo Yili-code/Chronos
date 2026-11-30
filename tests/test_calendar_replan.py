@@ -23,7 +23,7 @@ def initialize(setup):
         'start': {'dateTime': NOW.replace(hour=10).isoformat()},
         'end': {'dateTime': NOW.replace(hour=11).isoformat()}}
     events = {'personal': event}
-    calendar.agenda.side_effect = lambda *args: list(deepcopy(events).values())
+    calendar.agenda.side_effect = lambda *args, **kwargs: list(deepcopy(events).values())
     calendar.event.side_effect = lambda event_id: deepcopy(events.get(event_id))
     async def move(event_id, body, etag):
         if events[event_id]['etag'] != etag:
@@ -497,3 +497,130 @@ def test_past_explicit_cutoff_is_not_shifted_to_another_day(setup):
 
 def test_explicit_window_does_not_ignore_extra_conditions():
     assert module.explicit_window('清空今天現在到下午三點前的所有行程，改排到明天', NOW) is None
+
+@pytest.mark.parametrize(('value', 'hour', 'expected'), [
+    ('今天五點到八點', 9, (17, 20, 0)),
+    ('今天5點至8點', 2, (5, 8, 0)),
+    ('今天17:00–20:00', 9, (17, 20, 0)),
+    ('今天下午五點到晚上八點', 9, (17, 20, 0)),
+    ('今晚五點到八點', 9, (17, 20, 0)),
+    ('明天早上九點到十一點半', 9, (9, 11, 30)),
+    ('現在到下午三點', 9, (9, 15, 0)),
+    ('晚上十一點到凌晨一點', 9, (23, 1, 0)),
+])
+def test_compound_range(value, hour, expected):
+    from chronos.replan_time import request
+    now = NOW.replace(hour=hour, minute=0)
+    mode, (start, end) = request(f'移除{value}的行程並重新安排', now)
+    assert mode == 'exclude'
+    assert (start.hour, end.hour, end.minute) == expected
+    assert start.date() == now.date() + timedelta(days=value.startswith('明天'))
+    assert start < end
+
+
+@pytest.mark.parametrize('text', [
+    '清除所有已安排的任務並重新排程',
+    '根據截止時間重新安排所有未完成任務',
+    '把今天的任務全部重新安排',
+    '重新安排這週所有任務',
+    '保留今天的安排，重新安排剩餘任務',
+])
+def test_batch_scope(text):
+    from chronos.replan_time import request
+    mode, (start, end) = request(text, NOW)
+    assert mode == 'batch' and NOW <= start < end
+    if text.startswith('保留'):
+        assert start.date() == NOW.date() + timedelta(days=1)
+
+
+def task_only_review(setup):
+    planner, calendar, events = initialize(setup)
+    task = setup[1]
+    live = deepcopy(events['personal'])
+    live['id'] = 'task'
+    live['start']['dateTime'] = NOW.replace(hour=11, minute=45).isoformat()
+    live['end']['dateTime'] = NOW.replace(hour=12, minute=15).isoformat()
+    live['extendedProperties'] = {'private': {'chronosTask': str(task['id']), 'chronosToken': 'verified'}}
+    events['task'] = live
+    planner.update(task['id'], lambda old: {'status': 'scheduled', 'event_id': 'task',
+        'token': 'verified', 'start': live['start']['dateTime'], 'end': live['end']['dateTime'], 'minutes': 30})
+    return planner, calendar, events, task
+
+
+def test_compound_reflow_protects_external_events_and_keeps_window_free(setup):
+    planner, calendar, events, task = task_only_review(setup)
+    result = asyncio.run(module.preview(planner, 123, '移除今天十點到十二點的行程並重新安排', 81, NOW))
+    assert isinstance(result, dict), result
+    planner.ai.parse_replan.assert_not_awaited()
+    module.bind(planner.db, 123, 50, result['messages'][0])
+    state = planner.db.get_task_action_state(module.key(123))
+    assert [m['task_id'] for m in state['calendar_moves']] == [task['id']]
+    move = state['calendar_moves'][0]
+    assert move['start'] >= state['end'] or move['end'] <= state['start']
+    assert state['blocked_events'][0]['event_id'] == 'personal'
+    reply = asyncio.run(module.callback(planner, 123, 50, state['token'], 'allow', NOW))
+    assert '已移動 1 項任務' in reply
+    assert 'Read <book>' in reply
+    assert calendar.move_event.await_args.args[0] == 'task'
+
+
+def test_compound_reflow_keeps_original_when_no_slot_or_calendar_unavailable(setup, monkeypatch):
+    planner, calendar, events, task = task_only_review(setup)
+    instruction = '移除今天十點到十二點的行程並重新安排'
+    with monkeypatch.context() as patch:
+        patch.setattr(module, 'find_slot', lambda *a, **k: None)
+        result = asyncio.run(module.preview(planner, 123, instruction, 82, NOW))
+        assert task['title'] in result and '截止前沒有' in result
+    result = asyncio.run(module.preview(planner, 123, instruction, 83, NOW))
+    module.bind(planner.db, 123, 50, result['messages'][0])
+    state = planner.db.get_task_action_state(module.key(123))
+    calendar.verify_owner.side_effect = CalendarError('service unavailable')
+    reply = asyncio.run(module.callback(planner, 123, 50, state['token'], 'allow', NOW))
+    assert 'service unavailable' in reply
+    calendar.move_event.assert_not_awaited()
+    assert planner.get(task['id'])['start'] == events['task']['start']['dateTime']
+
+@pytest.mark.asyncio
+async def test_intent_routes_compound_and_sort_without_ai(system, monkeypatch):
+    from chronos import intents, main
+    client, tasks, bot, config = system
+    config.enable_learning_calendar = True
+    preview = AsyncMock(return_value='review')
+    monkeypatch.setattr(module, 'preview', preview)
+    action = await intents.prepare(main, '移除明天五點到八點的行程並重新安排', chat_id=123, update_id=999)
+    assert action() == 'review'
+    assert preview.await_args.kwargs['task_reflow'][0] == 'exclude'
+    preview.reset_mock()
+    tasks.create('Late')
+    tasks.create('Deadline first', NOW)
+    action = await intents.prepare(main, '依截止時間重新整理任務清單', chat_id=123, update_id=1000)
+    text = action()['messages'][0]['text']
+    assert text.index('Deadline first') < text.index('Late')
+    preview.assert_not_awaited()
+
+def test_batch_reports_unplaced_and_queues_known_duration_after_one_review(setup):
+    planner, calendar, events, task = task_only_review(setup)
+    ready = planner.db.create_task('Ready', None, None, NOW, {'estimated_minutes': 30})
+    planner.db.create_task('Needs estimate', None, None, NOW)
+    result = asyncio.run(module.preview(planner, 123, '根據截止時間重新安排所有未完成任務', 85, NOW))
+    assert isinstance(result, dict), result
+    module.bind(planner.db, 123, 50, result['messages'][0])
+    state = planner.db.get_task_action_state(module.key(123))
+    assert [item['task_id'] for item in state['revision_additions']] == [ready['id']]
+    reply = asyncio.run(module.callback(planner, 123, 50, state['token'], 'allow', NOW))
+    assert 'Needs estimate' in reply and '待原流程確認' in reply
+    assert planner.get(ready['id'])['status'] == 'queued'
+    calendar.event.assert_not_awaited()
+    calendar.insert.assert_not_awaited()
+
+@pytest.mark.parametrize(('instruction', 'expected_hour', 'day_delta'), [
+    ('兩小時後', 11, 0),
+    ('明天同一時間', 14, 1),
+    ('晚餐後', 19, 0),
+])
+def test_deterministic_booking_edit_time(instruction, expected_hour, day_delta):
+    from chronos.replan_time import edit_time
+    now = NOW.replace(hour=9, minute=0)
+    start = edit_time(instruction, now, now.replace(hour=14))
+    assert start.hour == expected_hour
+    assert start.date() == now.date() + timedelta(days=day_delta)
