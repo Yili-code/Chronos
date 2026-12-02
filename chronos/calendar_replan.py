@@ -70,9 +70,22 @@ def card(state):
         lines += ['', 'Unfinished chapters remain open. New sessions enter the existing booking workflow after Allow.']
     lines += ['', 'Nothing changes until Allow.']
     token = state['token']
-    return {'messages': [{'text': '\n'.join(lines), 'parse_mode': 'HTML', 'replan_token': token,
-        'reply_markup': {'inline_keyboard': [[{'text': action.title(), 'callback_data': f'replan:{action}:{token}'}
-                                              for action in ('allow', 'edit', 'cancel')]]}}]}
+    from .sequence_replan import text_messages
+    messages = text_messages(lines)
+    for message in messages:
+        message['replan_preview_token'] = token
+    messages[-1].update(replan_token=token, reply_markup={'inline_keyboard': [[
+        {'text': action.title(), 'callback_data': f'replan:{action}:{token}'}
+        for action in ('allow', 'edit', 'cancel')]]})
+    return {'messages': messages}
+
+
+def task_reflow_result(lines):
+    from .sequence_replan import text_messages
+    messages = text_messages(lines)
+    if len(messages) == 1:
+        return messages[0]['text']
+    return {'messages': [{'text': part['text'], 'task_reflow_result': True} for part in messages]}
 
 
 def bind(db, chat_id, message_id, message):
@@ -247,7 +260,7 @@ async def preview(planner, chat_id, instruction, update_id, now=None, *, focus_t
             if not event.get('start', {}).get('dateTime'):
                 reasons.append('all-day activity')
             reason = ', '.join(reasons) or 'ownership, course constraints, or study records could not be verified'
-            description = f"{event.get('summary', 'Untitled activity')} ({window[0]:%H:%M}–{window[1]:%H:%M}): {reason}"
+            description = f"{event.get('summary', 'Untitled activity')[:120]} ({window[0]:%H:%M}–{window[1]:%H:%M}): {reason}"
             blocked.append({'event_id': event['id'], 'calendar_id': event.get('_calendar_id', ''),
                 'etag': event.get('etag'), 'old_start': window[0].isoformat(), 'old_end': window[1].isoformat(),
                 'description': description})
@@ -261,8 +274,8 @@ async def preview(planner, chat_id, instruction, update_id, now=None, *, focus_t
     if not selected and not focus_title and not open_batch:
         if mode:
             label = f"{start:%m/%d %H:%M}–{end:%m/%d %H:%M}"
-            return f"{label} 沒有可改排的 Chronos 任務。" + (
-                "\n保留的行程\n" + "\n".join(item['description'] for item in blocked) if blocked else "")
+            return task_reflow_result([f"{label} 沒有可改排的 Chronos 任務。",
+                                       *(item['description'] for item in blocked)])
         if blocked:
             return 'The window cannot be fully freed. These activities cannot be moved automatically:\n' + \
                 '\n'.join(item['description'] for item in blocked) + '\nNothing changed.'
@@ -302,7 +315,7 @@ async def preview(planner, chat_id, instruction, update_id, now=None, *, focus_t
             minutes = (booking.get('requested_minutes') or booking.get('minutes')
                        or (task.get('timing') or {}).get('estimated_minutes'))
             if not isinstance(minutes, int) or not 10 <= minutes <= 180:
-                unscheduled.append(f"{task['title']}（尚無可用的任務工時）")
+                unscheduled.append(f"{task['title'][:120]}（尚無可用的任務工時）")
                 continue
         if old and old[1] - old[0] != timedelta(minutes=minutes):
             return 'An activity has an unsupported duration. Nothing changed.'
@@ -324,7 +337,7 @@ async def preview(planner, chat_id, instruction, update_id, now=None, *, focus_t
                 day = old[0].date().isoformat()
                 budgets[day] += old_load
             if not slot:
-                unscheduled.append(f"{task['title']}（截止前沒有符合排程限制的空檔" + ('，保留原安排）' if old else '）'))
+                unscheduled.append(f"{task['title'][:120]}（截止前沒有符合排程限制的空檔" + ('，保留原安排）' if old else '）'))
             continue
         if not slot:
             return f"No slot meets the deadline, timetable, and daily limit: {event.get('summary', 'Activity')}. Nothing changed."
@@ -333,7 +346,7 @@ async def preview(planner, chat_id, instruction, update_id, now=None, *, focus_t
             day = slot[0].date().isoformat()
             budgets[day] = budgets.get(day, 0) + minutes
         if event is None:
-            additions.append({'task_id': linked, 'task_snapshot': task_fields(task), 'title': task['title'],
+            additions.append({'task_id': linked, 'task_snapshot': task_fields(task), 'title': task['title'][:120],
                               'start': slot[0].isoformat(), 'end': slot[1].isoformat(), 'minutes': minutes,
                               'token': sha256(f'{token}:{linked}'.encode()).hexdigest()[:32]})
             continue
@@ -347,7 +360,7 @@ async def preview(planner, chat_id, instruction, update_id, now=None, *, focus_t
         label = f"{start:%m/%d %H:%M}–{end:%m/%d %H:%M}"
         keep = ['未能改排：' + line for line in unscheduled]
         keep += [item['description'] for item in blocked]
-        return "\n".join([f"{label} 未移動任務。", *keep])
+        return task_reflow_result([f"{label} 未移動任務。", *keep])
     state = {'task_reflow': mode, 'unscheduled': unscheduled, 'status': 'pending', 'token': token, 'chat_id': chat_id, 'start': start.isoformat(),
              'end': end.isoformat(), 'destination_start': destination.isoformat(), 'calendar_moves': moves,
              'blocked_events': blocked, 'focus_kept':focus_kept,
@@ -467,5 +480,5 @@ async def callback(planner, chat_id, message_id, token, action, now=None):
                   for item in state.get('revision_additions', [])]
         lines += ['未能改排：' + line for line in state.get('unscheduled', [])]
         lines += ['保留行程：' + item['description'] for item in state.get('blocked_events', [])]
-        return '\n'.join(lines)
+        return task_reflow_result(lines)
     return 'Calendar updated.\n' + '\n'.join(f"{m['title']}: {m['old_start'][:16]} → {m['start'][:16]}" for m in state['calendar_moves'])

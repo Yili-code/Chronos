@@ -624,3 +624,21 @@ def test_deterministic_booking_edit_time(instruction, expected_hour, day_delta):
     start = edit_time(instruction, now, now.replace(hour=14))
     assert start.hour == expected_hour
     assert start.date() == now.date() + timedelta(days=day_delta)
+
+def test_large_batch_preview_and_result_fit_telegram_messages():
+    start = NOW.isoformat()
+    end = (NOW + timedelta(hours=1)).isoformat()
+    state = {'token': 'c' * 32, 'task_reflow': 'batch', 'start': start, 'end': end,
+             'calendar_moves': [
+                 {'title': f'Task {i} ' + 'x' * 90, 'old_start': start,
+                  'old_end': end, 'start': start, 'end': end}
+                 for i in range(100)]}
+    pages = module.card(state)['messages']
+    assert len(pages) > 1
+    assert all(len(page['text']) <= 3500 and page['replan_preview_token'] == state['token'] for page in pages)
+    assert all('reply_markup' not in page for page in pages[:-1])
+    assert pages[-1]['replan_token'] == state['token']
+    lines = [f'Task {i}: ' + 'x' * 100 for i in range(100)]
+    result = module.task_reflow_result(lines)['messages']
+    assert len(result) > 1 and all(page['task_reflow_result'] for page in result)
+    assert [line for page in result for line in page['text'].splitlines()] == lines
