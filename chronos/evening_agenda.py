@@ -180,7 +180,7 @@ async def send_evening_agenda(db, calendar, telegram, settings, now=None):
 
 
 async def send_today_agenda(db, calendar, telegram, settings, now=None):
-    """Deliver today's agenda after 08:00 and replace its messages only on change."""
+    """Keep the daily opener; replace only subsequent refresh messages."""
     if not settings.enable_learning_calendar:
         return {"enabled": False}
     now = (now or datetime.now(settings.tz)).astimezone(settings.tz)
@@ -203,10 +203,12 @@ async def send_today_agenda(db, calendar, telegram, settings, now=None):
 
     claim = uuid4().hex
     if state and state.get("status") == "sent":
-        old_message_ids = state.get("message_ids", [])
+        protected = state.get("protected_message_ids", state.get("message_ids", []))
+        old_message_ids = [i for i in state.get("message_ids", []) if i not in protected]
         claimed = db.mutate_task_action_state(key, lambda old: {
             "status": "deleting", "claim": claim, "fingerprint": fingerprint,
             "parts": parts, "old_message_ids": old_message_ids, "next_delete": 0,
+            "protected_message_ids": protected,
             "message_ids": [], "next_send": 0,
         } if old == state else old)
         if claimed.get("claim") != claim:
@@ -242,7 +244,7 @@ async def send_today_agenda(db, calendar, telegram, settings, now=None):
 
         while claimed["next_send"] < len(claimed["parts"]):
             result = await telegram.send_message(settings.telegram_chat_id,
-                claimed["parts"][claimed["next_send"]], parse_mode="HTML")
+                claimed["parts"][claimed["next_send"]], parse_mode="HTML", requires_response=True)
             if not result.get("ok"):
                 raise RuntimeError("Today's agenda send was rejected and needs inspection.")
             message = result.get("result") or {}
