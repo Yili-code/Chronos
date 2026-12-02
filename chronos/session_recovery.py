@@ -6,9 +6,10 @@ from uuid import uuid4
 from .task_actions import task_fields
 
 REASONS = {"busy": "An interruption", "forgot": "Forgot", "load": "Too much planned",
-           "large": "Task felt too large", "irrelevant": "No longer needed", "private": "Prefer not to say"}
+           "large": "Task felt too large", "irrelevant": "No longer needed", "private": "Prefer not to say",
+           "timing": "Timing or workload", "execution": "Getting started or task size"}
 ACTIONS = {"recover", "rbusy", "rforgot", "rload", "rlarge", "rirrelevant", "rprivate",
-           "rwrite", "ragain", "rshort", "rdefer", "rstop", "rconfirm", "rback"}
+           "rtiming", "rexecution", "rwrite", "ragain", "rshort", "rdefer", "rstop", "rconfirm", "rback"}
 
 
 def card(planner, task, state, now=None, *, notice=None):
@@ -28,7 +29,9 @@ def card(planner, task, state, now=None, *, notice=None):
         lines.append(f"{label}: {due:%m/%d %H:%M}. 延後會減少剩餘時間，原期限不變。")
     if stage == "reason":
         lines.append("這次未開始的原因？可選擇下方項目或自行說明。")
-        values = [("r" + key, {"busy": "臨時有事", "forgot": "忘記了", "load": "安排太多", "large": "任務太大", "irrelevant": "已不需要", "private": "不方便說明"}[key]) for key in REASONS] + [("rwrite", "其他原因")]
+        lines.append("也可以直接跳過說明，任務會保留。")
+        values = [("rtiming", "時間或行程"), ("rexecution", "開始或執行困難"),
+                  ("rirrelevant", "任務已不需要"), ("rwrite", "其他／略過")]
     elif stage == "stop_confirm":
         lines.append("停止安排這個任務？任務會保留為未完成，原期限與過去的 Calendar 行程也會保留。")
         values = [("rconfirm", "確認停止安排"), ("rback", "返回選擇")]
@@ -47,11 +50,12 @@ def card(planner, task, state, now=None, *, notice=None):
     else:
         reason = recovery.get("reason", "未指定")
         labels = {"An interruption": "臨時有事", "Forgot": "忘記了", "Too much planned": "安排太多",
-                  "Task felt too large": "任務太大", "No longer needed": "已不需要", "Prefer not to say": "不方便說明"}
+                  "Task felt too large": "任務太大", "No longer needed": "已不需要", "Prefer not to say": "不方便說明",
+                  "Timing or workload": "時間或行程", "Getting started or task size": "開始或執行困難"}
         lines.append("未開始原因：" + escape(labels.get(reason, reason)))
         if reason == "Forgot":
             lines.append("可以重新安排到方便開始的時間；這次回報不會自動新增提醒。")
-        if recovery.get('reason') in {'Too much planned', 'Task felt too large'}:
+        if recovery.get('reason') in {'Too much planned', 'Task felt too large', 'Timing or workload', 'Getting started or task size'}:
             lines.append("可以先安排較短的時段，任務範圍仍完整保留。")
         elif recovery.get('reason') == 'No longer needed':
             lines.append("如果已經不需要，可以停止安排，任務仍會保留。")
@@ -91,9 +95,10 @@ def respond(planner, task, token, action, now, reason=None):
             return card(planner, live, state, now)
         if stage == 'reason':
             if action == 'rwrite' and reason is None:
-                return {'messages': [{'text': 'What got in the way? Tell me here, and we’ll work out the next step.',
-                    'reply_markup': {'force_reply': True},
-                    'learning_edit': {'task_id': task['id'], 'token': token, 'mode': 'recovery'}}]}
+                return {'messages': [{'text': '可直接回覆原因，或按「略過說明」。',
+                    'reply_markup': {'inline_keyboard': [planner.buttons(task['id'], state, [('rprivate', '略過說明')])]},
+                    'learning_edit': {'task_id': task['id'], 'token': token, 'mode': 'recovery'},
+                    'learning_recovery': {'task_id': task['id'], 'token': token, 'stage': 'reason'}}]}
             if reason is None:
                 reason_value = REASONS.get(action[1:])
             else:
@@ -101,6 +106,9 @@ def respond(planner, task, token, action, now, reason=None):
             if not reason_value:
                 return card(planner, live, state, now)
             recovery.update(stage='decision', reason=reason_value)
+            recovery['reason_category'] = (
+                'custom' if reason is not None else
+                {'busy': 'timing', 'load': 'timing', 'forgot': 'execution', 'large': 'execution'}.get(action[1:], action[1:]))
         elif stage == 'stop_confirm':
             if action == 'rback':
                 recovery['stage'] = 'decision'
@@ -125,6 +133,8 @@ def respond(planner, task, token, action, now, reason=None):
         changed = {**state, 'recovery': recovery}
         if recovery['stage'] == 'settled':
             changed.update(status='postponed' if action in {'rdefer', 'rconfirm'} else 'needs_replan', token=uuid4().hex)
+        if stage == 'reason' and reason is None and action == 'rirrelevant':
+            changed['recovery']['stage'] = 'stop_confirm'
         planner.db._save_task_action_state('learning:task:' + str(task['id']), changed)
         planner.db._save_task_action_state('learning:history:' + token, {**changed, 'token': token})
         if recovery['stage'] != 'settled':

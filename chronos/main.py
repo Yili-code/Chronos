@@ -1023,8 +1023,14 @@ async def telegram_webhook(request: Request, x_telegram_bot_api_secret_token: st
                         "message_id": source_message.message_id, "reply_markup": {"inline_keyboard": []}})
             await telegram.answer_callback_query(update.callback_query.id)
         return {"ok": True}
+    if update.callback_query and (read := re.fullmatch(r"timeout-read:([a-f0-9]{32})", update.callback_query.data or "")):
+        from .feedback_timeout import acknowledge
+        if source_message.message_id is not None and chat_id == settings.telegram_chat_id and source_message.chat.type == "private":
+            await acknowledge(db, telegram, read[1], chat_id, source_message.message_id, datetime.now(settings.tz))
+        await telegram.answer_callback_query(update.callback_query.id)
+        return {"ok": True}
     if update.callback_query and (update.callback_query.data or "").startswith("learn:"):
-        matched = re.fullmatch(r"learn:(refreshfeedback|completecancel|adjustbooked|pick[0-2]|recover|rbusy|rforgot|rload|rlarge|rirrelevant|rprivate|rwrite|ragain|rshort|rdefer|rstop|rconfirm|rback|rwindow|rbook|split|splitconfirm|day[0-9]{8}|approve|edit|earlier|later|longer|shorter|postpone|more|lots|shuffle|manual|reject|retry|done|partial|skipped):(\d+):([a-f0-9]{32})", update.callback_query.data)
+        matched = re.fullmatch(r"learn:(refreshfeedback|completecancel|adjustbooked|pick[0-2]|recover|rtiming|rexecution|rbusy|rforgot|rload|rlarge|rirrelevant|rprivate|rwrite|ragain|rshort|rdefer|rstop|rconfirm|rback|rwindow|rbook|split|splitconfirm|day[0-9]{8}|approve|edit|earlier|later|longer|shorter|postpone|more|lots|shuffle|manual|reject|retry|done|partial|skipped|makeup):(\d+):([a-f0-9]{32})", update.callback_query.data)
         if not matched or source_message.message_id is None:
             raise HTTPException(status_code=400, detail="Invalid planning callback")
         receipt = db.get_update(update_id)
@@ -1045,6 +1051,11 @@ async def telegram_webhook(request: Request, x_telegram_bot_api_secret_token: st
         await deliver_learning_reply(chat_id, update_id, receipt)
         await telegram.answer_callback_query(update.callback_query.id)
         if settings.enable_learning_calendar:
+            if matched[1] in {'rtiming', 'rexecution', 'rirrelevant', 'rprivate', 'rbusy', 'rforgot', 'rload', 'rlarge'}:
+                state = learning_calendar().get(int(matched[2])) or {}
+                if state.get('token') == matched[3] and state.get('recovery', {}).get('stage') != 'reason':
+                    db.mutate_task_action_state(f'learning:edit-chat:{chat_id}', lambda old:
+                        {} if old and old.get('token') == matched[3] and old.get('mode') == 'recovery' else old)
             # Deliver the next view before removing the card that was acted on.
             if matched[1] != "splitconfirm":
                 deleted = await telegram.request("deleteMessage", {
@@ -1382,8 +1393,13 @@ async def telegram_webhook(request: Request, x_telegram_bot_api_secret_token: st
             elif learning_rerouted:
                 action = await prepare_message(text,update_id=update_id,chat_id=chat_id,**request_context)
             elif bound_task is not None:
+                from .feedback_timeout import hold_reply
+                holds = hold_reply(learning_calendar(), bound_task, source_message.reply_to_message.message_id,
+                                   datetime.now(settings.tz))
                 instruction = re.sub(r"^/edit\s*", "", text, flags=re.IGNORECASE).strip()
-                if re.match(r"^/edit(?:\s|$)", text, re.IGNORECASE):
+                if holds is False:
+                    action = lambda: "這則進度詢問已結束。請從 /plan 查看目前安排。"
+                elif re.match(r"^/edit(?:\s|$)", text, re.IGNORECASE):
                     action = await prepare_message(f"/edit #{bound_task} {instruction}", update_id=update_id)
                 else:
                     action = await prepare_message(text, update_id=update_id, chat_id=chat_id, bound_task_id=bound_task, **request_context)
