@@ -69,7 +69,7 @@ def complete(planner, task, minutes=None, reason='', chat_id=None):
             return '這項任務已經記錄完成，不會重複記錄。'
         if task_fields(live) != task_fields(task):
             return '任務內容剛有變更，請確認最新內容後再回報。'
-        if state.get('status') in {'creating', 'partial', 'backward_managed'}:
+        if state.get('timeout_move') or state.get('status') in {'creating', 'partial', 'backward_managed'}:
             return '這項任務的安排還在處理中，請先確認目前的安排，再回報完成。'
         token = (state.get('token') if not prior_history else None) or uuid4().hex
         recorded = {**state, 'token': token, 'status': 'finished',

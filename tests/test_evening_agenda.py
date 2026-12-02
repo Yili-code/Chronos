@@ -59,13 +59,14 @@ def test_today_agenda_waits_until_morning_then_keeps_unchanged_message(store):
     assert state["status"] == "sent" and state["message_ids"] == [701]
 
 
-def test_today_agenda_deletes_previous_message_only_when_content_changes(store):
+def test_today_agenda_preserves_first_message_and_replaces_only_refreshes(store):
     config = Settings(_env_file=None, enable_learning_calendar=True, telegram_chat_id=123)
     calendar, bot = AsyncMock(), AsyncMock()
     calendar.agenda.return_value = [event()]
     bot.send_message.side_effect = [
         {"ok": True, "result": {"message_id": 701}},
         {"ok": True, "result": {"message_id": 702}},
+        {"ok": True, "result": {"message_id": 703}},
     ]
     bot.request.return_value = {"ok": True}
 
@@ -74,9 +75,14 @@ def test_today_agenda_deletes_previous_message_only_when_content_changes(store):
     result = asyncio.run(send_today_agenda(store, calendar, bot, config, MORNING + timedelta(minutes=5)))
 
     assert result == {"sent": 1, "changed": True, "for_date": "2026-10-20"}
-    bot.request.assert_awaited_once_with("deleteMessage", {"chat_id": 123, "message_id": 701})
+    bot.request.assert_not_awaited()
+    assert bot.send_message.await_args.kwargs["requires_response"]
     assert "Updated graphs session" in bot.send_message.await_args.args[1]
-    assert store.get_task_action_state("morning:agenda:2026-10-20")["message_ids"] == [702]
+    calendar.agenda.return_value = [event("Latest graphs session")]
+    asyncio.run(send_today_agenda(store, calendar, bot, config, MORNING + timedelta(minutes=10)))
+    bot.request.assert_awaited_once_with("deleteMessage", {"chat_id": 123, "message_id": 702})
+    state = store.get_task_action_state("morning:agenda:2026-10-20")
+    assert state["message_ids"] == [703] and state["protected_message_ids"] == [701]
 
 
 def test_empty_day_and_uncertain_send_do_not_duplicate(store):

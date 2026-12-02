@@ -304,7 +304,7 @@ class LearningCalendar:
         return (f"Confirm or adjust the current execution plan first (task #{active}). This task is queued."
                 if active else "This task is queued. Its execution plan will be prepared shortly.")
 
-    async def send(self, task_id, state, text, buttons, kind):
+    async def send(self, task_id, state, text, buttons, kind, *, now=None):
         claim = uuid4().hex
         sending = self.update(task_id, lambda old: {**old, "delivery_claim": claim, "delivery": kind + "_sending"}
             if old and old.get("token") == state["token"] and old.get("delivery") == kind + "_pending" else old)
@@ -319,8 +319,21 @@ class LearningCalendar:
         if not result.get("ok"):
             self.update(task_id, lambda old: {**old, "delivery": kind + "_pending"})
             raise CalendarError("Planning message was rejected; it will be retried.")
+        payload = result.get("result") or {}
+        confirmed_at = {}
+        if kind == "feedback" and state.get("proactive_feedback") and isinstance(payload.get("message_id"), int):
+            timestamp = payload.get("date")
+            sent_at = (datetime.fromtimestamp(timestamp, self.settings.tz) if isinstance(timestamp, int)
+                       else now or datetime.now(self.settings.tz))
+            confirmed_at["feedback_sent_at"] = sent_at.isoformat()
         self.update(task_id, lambda old: {**old, "delivery": kind + "_sent",
-            "message_id": result.get("result", {}).get("message_id")})
+            "message_id": payload.get("message_id"), **confirmed_at}
+            if old and old.get("delivery_claim") == claim else old)
+        if confirmed_at:
+            message_id = payload["message_id"]
+            self.db.mutate_task_action_state(f'learning:feedback-message:{message_id}', lambda old:
+                old or {'task_id': task_id, 'token': state['token']})
+            self.db.bind_task_message(self.settings.telegram_chat_id, message_id, task_id)
         if kind == "proposal":
             self.retire(*state.get("retire_on_send", []))
 
@@ -342,6 +355,7 @@ class LearningCalendar:
                 self.db._save_task_action_state(f"learning:task:{task_id}", {**old, 'status': 'needs_replan'})
                 return None
             state = {"status": "planning", "token": claim,
+                **{k: old[k] for k in ('timeout_replanned',) if old and k in old},
                 "lease_until": (now + timedelta(minutes=3)).isoformat(), "snapshot": task_fields(task),
                 "nightly_batch": (old or {}).get("nightly_batch"),
                 **{k: old[k] for k in ('nightly_slot', 'nightly_overview', 'nightly_reason') if old and k in old},
@@ -764,7 +778,21 @@ class LearningCalendar:
                    else "Review the revised execution plan, then tap <b>Confirm schedule</b> to book."),
                 "parse_mode": "HTML",
                 "reply_markup": {"force_reply": True}, "learning_edit": {"task_id": task_id, "token": token}}]}
+        if action in {"done", "partial", "skipped", "makeup"} and state.get("timeout_move"):
+            return "這次改期正在核對。完成後可從 /plan 查看最新安排。"
+        if action == "makeup" and state["status"] == "awaiting_feedback":
+            changed = self.update(task_id, lambda old: {**old, "status": "awaiting_resolution",
+                "recovery": {"stage": "decision", "reported_at": now.isoformat()}}
+                if old == state and task_fields(task) == old.get("snapshot") else old)
+            if changed.get("status") != "awaiting_resolution":
+                return "這次回報已變更，請查看 /plan。"
+            return session_recovery.respond(self, task, token, "ragain", now)
         if action == "partial" and state["status"] == "awaiting_feedback":
+            if state.get("proactive_feedback"):
+                held = self.update(task_id, lambda old: {**old, "feedback_interaction_until": (
+                    now + timedelta(minutes=15)).isoformat()} if old == state else old)
+                if held.get("timeout_move") or held.get("status") != "awaiting_feedback":
+                    return "這次回報已變更，請查看 /plan。"
             return {"messages": [{"text": FEEDBACK_PROMPT,
                 "reply_markup": {"force_reply": True},
                 "learning_edit": {"task_id": task_id, "token": token, "mode": "feedback"}}]}
@@ -1212,6 +1240,8 @@ class LearningCalendar:
             state = self.get(task["id"])
             if not state or state.get("token") != token:
                 return "This work session is no longer current. Use /plan to review it."
+            if state.get('timeout_move'):
+                return "這次改期正在核對。完成後可從 /plan 查看最新安排。"
             if state.get('status') == 'scheduled':
                 if verified_booking is None:
                     return 'This work session has not ended yet or needs booking verification. Use /taskupdate to check it.'
@@ -1263,8 +1293,12 @@ class LearningCalendar:
                 continuation = {key: recorded[key] for key in
                                 ('progress', 'progress_note', 'requested_minutes', 'duration_source') if key in recorded}
                 continuation['status'] = 'queued'
-                if unplanned:
-                    continuation.update(requested_minutes=max(unplanned, continuation.get('requested_minutes') or 0),
+                if state.get('proactive_feedback'):
+                    continuation['timeout_replanned'] = state.get('timeout_replanned', False)
+                    continuation['recovery'] = state.get('recovery') or {}
+                if unplanned or state.get('proactive_feedback'):
+                    continuation.update(requested_minutes=max(unplanned, continuation.get('requested_minutes') or
+                                                              max(15, state.get('minutes', 30) - (actual_minutes or 0))),
                                         duration_source='owner')
                 else:
                     successor = self.db.continue_task(task, title, datetime.now(self.settings.tz))
@@ -1308,9 +1342,9 @@ class LearningCalendar:
         if datetime.fromisoformat(end.replace("Z", "+00:00")) > now:
             return
         state = self.update(task["id"], lambda old: {**old, "status": "awaiting_feedback",
-            "delivery": "feedback_pending", "feedback_requested_at": now.isoformat(),
+            "delivery": "feedback_pending", "feedback_requested_at": now.isoformat(), "proactive_feedback": True,
             "superseded_schedule_id": old.get("message_id")} if old["status"] == "scheduled" else old)
-        await self.deliver_feedback(task, state)
+        await self.deliver_feedback(task, state, now)
 
     def feedback_content(self, task, state):
         from .mail_links import task_caption, source_url
@@ -1326,12 +1360,14 @@ class LearningCalendar:
             text += f'\n<a href="{escape(url, quote=True)}">開啟郵件</a>'
         if state.get('outcome_reminder_count'):
             text = '還沒收到這次的進度，有空再告訴我就好。\n\n' + text
-        return text, self.buttons(task['id'], state,
-            [('done', '已完成'), ('partial', '完成一部分'), ('skipped', '還沒開始')])
+        options = [('done', '已完成'), ('partial', '完成一部分'), ('skipped', '還沒開始')]
+        if state.get('proactive_feedback'):
+            options.append(('makeup', '重新安排'))
+        return text, self.buttons(task['id'], state, options)
 
-    async def deliver_feedback(self, task, state):
+    async def deliver_feedback(self, task, state, now=None):
         text, buttons = self.feedback_content(task, state)
-        await self.send(task["id"], state, text, buttons, "feedback")
+        await self.send(task["id"], state, text, buttons, "feedback", now=now)
         current = self.get(task["id"]) or {}
         previous = current.get("superseded_schedule_id")
         if current.get("delivery") == "feedback_sent" and previous and previous != current.get("message_id"):
@@ -1386,11 +1422,15 @@ class LearningCalendar:
         from .automatic_planning import expire_mail_receipts
         await expire_mail_receipts(self)
         tasks = self.db.list_open_tasks()
+        from . import feedback_timeout
+        await feedback_timeout.recover(self, now)
         # Check-ins continue independently of the one-at-a-time approval queue.
         for task in tasks:
             state = self.get(task["id"])
             if not state:
                 continue
+            if state.get('timeout_move'):
+                continue  # The durable move index owns recovery.
             if state.get('pending_reschedule'):
                 # Preserve the scheduled recovery entry point until the owner
                 # reconciles the uncertain Calendar mutation explicitly.
@@ -1422,12 +1462,16 @@ class LearningCalendar:
             elif state["status"] == "scheduled" and datetime.fromisoformat(state["end"]) <= now:
                 await self.follow_up(task, state, now)
             elif state["status"] == "awaiting_feedback" and state.get("delivery") == "feedback_pending":
-                await self.deliver_feedback(task, state)
+                await self.deliver_feedback(task, state, now)
             elif state["status"] == "awaiting_feedback":
                 if state.get("superseded_schedule_id"):
-                    await self.deliver_feedback(task, state)
-                from .session_recovery import unanswered
-                await unanswered(self, task, state, now)
+                    await self.deliver_feedback(task, state, now)
+                if state.get("proactive_feedback") and not state.get("timeout_replanned"):
+                    await feedback_timeout.tick_task(self, task, self.get(task['id']) or {}, now)
+                else:
+                    from .session_recovery import unanswered
+                    await unanswered(self, task, state, now)
+        await feedback_timeout.deliver(self, now)
         # The nightly batch may prepare tomorrow's blocks during quiet hours.
         # Approval, Calendar conflict checks and work-hour limits remain unchanged.
         active = self.sync_queue()

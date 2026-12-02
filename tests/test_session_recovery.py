@@ -256,3 +256,23 @@ def test_recovery_webhook_binds_cards_and_clears_free_text_context(system, setup
     assert len(tasks.list_open()) == 1
     calendar.insert.assert_not_awaited()
     main.ai.classify_intent.assert_not_awaited()
+
+@pytest.mark.parametrize(('choice', 'category', 'stage'), [
+    ('rtiming', 'timing', 'decision'),
+    ('rexecution', 'execution', 'decision'),
+    ('rirrelevant', 'irrelevant', 'stop_confirm'),
+    ('rload', 'timing', 'decision'),
+    ('rprivate', 'private', 'decision'),
+])
+def test_four_reason_choices_and_legacy_callbacks(setup, choice, category, stage):
+    planner, task, calendar, bot, token, result = missed(setup)
+    buttons = result['messages'][0]['reply_markup']['inline_keyboard']
+    assert [button['text'] for row in buttons for button in row] == [
+        '時間或行程', '開始或執行困難', '任務已不需要', '其他／略過']
+    action(planner, task, token, choice)
+    history = planner.db.get_task_action_state('learning:history:' + token)['recovery']
+    assert history['stage'] == stage and history['reason_category'] == category
+    if choice == 'rload':
+        assert history['reason'] == 'Too much planned'
+    assert planner.db.get_task(task['id'])['status'] == 'open'
+    calendar.move_event.assert_not_awaited()

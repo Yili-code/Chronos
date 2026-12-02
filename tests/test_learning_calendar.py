@@ -539,11 +539,12 @@ def test_partial_feedback_preserves_evidence_and_queues_another_approval(setup):
     end = datetime.fromisoformat(state["end"])
     asyncio.run(planner.tick(end + timedelta(minutes=1)))
     planner.feedback(task, state["token"], "partial", 45, "Need another chapter")
-    assert planner.get(task["id"])["status"] == "finished"
-    successor_id = planner.get(task["id"])["successor_task_id"]
+    assert planner.get(task["id"])["status"] == "queued"
+    assert [item["id"] for item in planner.db.list_open_tasks()] == [task["id"]]
     asyncio.run(planner.tick(end + timedelta(minutes=5)))
-    new = planner.get(successor_id)
+    new = planner.get(task["id"])
     assert new["status"] == "proposed" and new["token"] != state["token"]
+    assert new["progress_note"] == "Need another chapter"
     assert calendar.insert.await_count == 1
     assert planner.db.get_task_action_state("learning:history:" + state["token"])["feedback"]["actual_minutes"] == 45
 
