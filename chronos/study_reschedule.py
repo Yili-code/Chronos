@@ -30,8 +30,9 @@ def receipt_key(update_id):
 
 
 def success_reply(pending):
-    return f"Work block updated\n{pending['start']} · {pending['minutes']} minutes" + (
-        '\n' + pending['progress_note'] if pending['progress_note'] else '')
+    lines = ['Work block updated', f"{pending['start']} · {pending['minutes']} minutes",
+             pending.get('time_assumption'), pending['progress_note']]
+    return '\n'.join(filter(None, lines))
 
 
 def drift_review(planner, task_id, state, task, saved, live, event, minutes, now):
@@ -58,6 +59,7 @@ def drift_review(planner, task_id, state, task, saved, live, event, minutes, now
 
 async def reschedule(planner, task_id, token, instruction, now, *, update_id=None, review_id=None):
     from .learning_calendar import find_slot
+    from .replan_time import compact, edit_time, window as parse_window
     state = planner.get(task_id)
     task = next((t for t in planner.db.list_open_tasks() if t['id'] == task_id), None)
     if not task or not state or state.get('token') != token or state['status'] != 'scheduled':
@@ -94,6 +96,7 @@ async def reschedule(planner, task_id, token, instruction, now, *, update_id=Non
         if conflict:
             return conflict
         note = state.get('progress_note', '')
+        time_assumption = ''
         match = re.fullmatch(r'\s*(\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2})\s+(\d{1,2}:\d{2})(?:\s+(\d{1,3}))?\s*', instruction)
         try:
             if review:
@@ -114,6 +117,12 @@ async def reschedule(planner, task_id, token, instruction, now, *, update_id=Non
                 day = match[1] if '-' in match[1] else f'{now.year}-{int(match[1].split("/")[0]):02d}-{int(match[1].split("/")[1]):02d}'
                 start = datetime.fromisoformat(day + 'T' + match[2].zfill(5)).replace(tzinfo=planner.settings.tz)
                 minutes = int(match[3]) if match[3] else state['minutes']
+            elif (local_time := edit_time(instruction, now, saved[0])) is not None:
+                start, minutes = local_time, state['minutes']
+                if compact(instruction).endswith(('晚餐後', '晚餐后')):
+                    time_assumption = '晚餐後以 19:00 起算。'
+            elif (local_window := parse_window(instruction, now)) is not None:
+                window, start, minutes = local_window, local_window[0], state['minutes']
             else:
                 if planner.ai is None:
                     return 'Use /planedit ID MM/DD HH:MM minutes. The booking is unchanged.'
@@ -142,7 +151,7 @@ async def reschedule(planner, task_id, token, instruction, now, *, update_id=Non
                    'end': end.isoformat(), 'minutes': minutes, 'progress_note': note,
                    'request_digest': sha256(instruction.strip().encode()).hexdigest(),
                    'update_id': update_id,
-                   'snapshot': task_fields(task)}
+                   'snapshot': task_fields(task), 'time_assumption': time_assumption}
         if review:
             pending["review_id"] = review_id
     start, end = (datetime.fromisoformat(pending[k]) for k in ('start', 'end'))
@@ -162,7 +171,22 @@ async def reschedule(planner, task_id, token, instruction, now, *, update_id=Non
             start, end = slot
             pending.update(start=start.isoformat(), end=end.isoformat())
         if not slot or slot != (start, end):
-            return 'That time conflicts with your calendar, deadline or study limits. The booking is unchanged.'
+            if state.get('pending_reschedule'):
+                raise CalendarError('The pending edit now conflicts with other plans. Check Calendar before retrying.')
+            from .booked_options import adjustment_card
+            from .learning_calendar import overlaps
+            conflicts = [e.get('summary', '忙碌')[:60] for e in agenda
+                         if e.get('transparency') != 'transparent' and e.get('id') != state['event_id']
+                         and overlaps(start, end, [bounds(e, planner.settings.tz)])]
+            reason = ('與 ' + '、'.join(conflicts[:4]) + ' 重疊。') if conflicts else (
+                '指定時段不符合截止時間、工作時段、保留時段或每日工時限制。')
+            result = await adjustment_card(planner, task, state, now, requested_day=start.date())
+            begin, stop = window or (start, end)
+            if window:
+                reason = '指定範圍沒有符合工時與排程限制的空檔。'
+            message = result['messages'][0]
+            message['text'] = f"{begin:%m/%d %H:%M}–{stop:%m/%d %H:%M} {reason}原安排沒有變更。\n\n" + message['text']
+            return result
     def reserve():
         current_task = planner.db.get_task(task_id)
         current = planner.get(task_id)

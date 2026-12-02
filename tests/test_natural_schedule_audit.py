@@ -132,7 +132,9 @@ def test_window_with_no_capacity_does_not_escape_requested_day(audit,monkeypatch
         'start':{'dateTime':'2026-10-25T06:00:00+08:00'},'end':{'dateTime':'2026-10-25T12:00:00+08:00'}}]
     before=planner.get(task['id'])
     reply=asyncio.run(planner.revise(task['id'],before['token'],'Move to tomorrow morning',NOW))
-    assert 'unchanged' in reply
+    message = reply['messages'][0]
+    assert '原安排沒有變更' in message['text']
+    assert message['learning_edit']['original'] == before['start']
     calendar.move_event.assert_not_awaited()
     assert planner.get(task['id'])==before
 

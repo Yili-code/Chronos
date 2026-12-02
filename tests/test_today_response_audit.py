@@ -153,7 +153,7 @@ def test_today_response(today_system, monkeypatch, case):
         classifier.assert_awaited_once()
     elif expected == 'move':
         calendar.move_event.assert_not_awaited()
-        assert 'unchanged' in reply and 'limits' in reply
+        assert '原安排沒有變更' in reply and '每日工時限制' in reply
         assert planner.get(task['id']) == plan_before
         text = '第一個改到今天 18:05，維持一小時'
         response_id = 82000 + number

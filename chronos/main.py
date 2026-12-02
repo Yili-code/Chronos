@@ -316,7 +316,7 @@ async def deliver_learning_reply(chat_id, update_id, receipt):
         if cleanup_ids:
             await delete_telegram_messages(chat_id, *cleanup_ids)
         return
-    if any(m.get('event_reset_result') for m in receipt.get('messages',[])):
+    if any(m.get('event_reset_result') or m.get('task_reflow_result') for m in receipt.get('messages',[])):
         for count,part in enumerate(receipt['messages'][receipt.get('delivered_count',0):],receipt.get('delivered_count',0)+1):
             result = await telegram.send_message(chat_id,part['text'],
                 **{k:part[k] for k in ('parse_mode','reply_markup','requires_response','delete_after_seconds') if k in part})
@@ -1127,7 +1127,7 @@ async def telegram_webhook(request: Request, x_telegram_bot_api_secret_token: st
                     reply = {'messages': [{**part, 'resolved_learning_prompt_ids': [prompt_id]} for part in parts]}
             receipt = db.process_update(update_id, lambda: reply)
         await deliver_learning_reply(chat_id, update_id, receipt)
-        if settings.enable_learning_calendar:
+        if settings.enable_learning_calendar and not receipt["delivered"]:
             try:
                 await learning_calendar().tick()
             except CalendarError:

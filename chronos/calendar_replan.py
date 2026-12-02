@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from hashlib import sha256
 from html import escape
 import re
+from uuid import uuid4
 
 from .ai import AIError, ReplanOutput
 from .google_calendar import CalendarError
@@ -10,6 +11,10 @@ from .learning_calendar import find_slot, overlaps
 from .study_reflow import bounds, movable, apply, reconcile, ReflowReviewError
 from .task_actions import task_fields
 from .temporal_constraints import literal_weekday_conflict
+from .replan_time import booking_locked, request
+from .task_timing import task_sort_key
+from .backward_planning import reserved_windows
+from .planning_holds import windows as held_windows
 
 
 def cancel_request(text):
@@ -40,6 +45,9 @@ def card(state):
     start_label = state['start'][:16].replace('T', ' ')
     end_label = state['end'][11:16] if state['start'][:10] == state['end'][:10] else state['end'][:16].replace('T', ' ')
     lines = ['<b>行程調整提案</b>', f"範圍：{escape(start_label)} → {escape(end_label)}"]
+    if state.get('task_reflow'):
+        lines.append(f"預計移動 {len(state['calendar_moves'])} 項任務。")
+        lines.extend('未能改排：' + escape(line) for line in state.get('unscheduled', []))
     if state.get('focus_reservation'):lines.append('保留給：'+escape(state['focus_reservation']['title']))
     if state.get('focus_task'):lines.append('這是專注時段保留，不會標記任務完成；原有目標工作時段保留。')
     if state.get('owner_window'):lines.append(f"工作會限制在這個範圍，間隔休息 {state.get('break_minutes',0)} 分鐘。")
@@ -62,9 +70,22 @@ def card(state):
         lines += ['', 'Unfinished chapters remain open. New sessions enter the existing booking workflow after Allow.']
     lines += ['', 'Nothing changes until Allow.']
     token = state['token']
-    return {'messages': [{'text': '\n'.join(lines), 'parse_mode': 'HTML', 'replan_token': token,
-        'reply_markup': {'inline_keyboard': [[{'text': action.title(), 'callback_data': f'replan:{action}:{token}'}
-                                              for action in ('allow', 'edit', 'cancel')]]}}]}
+    from .sequence_replan import text_messages
+    messages = text_messages(lines)
+    for message in messages:
+        message['replan_preview_token'] = token
+    messages[-1].update(replan_token=token, reply_markup={'inline_keyboard': [[
+        {'text': action.title(), 'callback_data': f'replan:{action}:{token}'}
+        for action in ('allow', 'edit', 'cancel')]]})
+    return {'messages': messages}
+
+
+def task_reflow_result(lines):
+    from .sequence_replan import text_messages
+    messages = text_messages(lines)
+    if len(messages) == 1:
+        return messages[0]['text']
+    return {'messages': [{'text': part['text'], 'task_reflow_result': True} for part in messages]}
 
 
 def bind(db, chat_id, message_id, message):
@@ -139,8 +160,8 @@ def explicit_window(instruction, now):
     return ReplanOutput(actionable=True, start=now.isoformat(), end=end, destination_start=end)
 
 
-async def preview(planner, chat_id, instruction, update_id, now=None, *, focus_task=None, focus_window=None):
-    now = now or datetime.now(planner.settings.tz)
+async def preview(planner, chat_id, instruction, update_id, now=None, *, focus_task=None, focus_window=None, task_reflow=None):
+    now = (now or datetime.now(planner.settings.tz)).astimezone(planner.settings.tz)
     db, config = planner.db, planner.settings
     previous = db.get_task_action_state(key(chat_id))
     token = sha256(f'replan:{chat_id}:{update_id}'.encode()).hexdigest()[:32]
@@ -153,8 +174,21 @@ async def preview(planner, chat_id, instruction, update_id, now=None, *, focus_t
     conflict = literal_weekday_conflict(instruction, now.astimezone(config.tz))
     if conflict:
         return conflict
+    task_reflow = task_reflow or request(instruction, now)
+    if previous and previous.get('status') == 'editing' and previous.get('task_reflow') and not task_reflow:
+        return '請重新指定完整的任務改排指令與範圍。原提案已暫停。'
+    mode, requested = task_reflow or (None, None)
+    horizon = now + timedelta(days=7)
+    if mode:
+        if not requested:
+            return "無法確定時段的起訖。請提供可核對的時間，例如「明天 17:00–20:00」。行程沒有變更。"
+        start, end = requested
+        if end <= now or start >= end or start >= horizon or end > horizon:
+            return f"指定範圍 {start:%m/%d %H:%M}–{end:%m/%d %H:%M} 已過或超出七天排程範圍。行程沒有變更。"
     try:
-        output = (ReplanOutput(actionable=True, start=focus_window[0].isoformat(), end=focus_window[1].isoformat(), destination_start=focus_window[1].isoformat()) if focus_window else explicit_window(instruction, now)) or await planner.ai.parse_replan(instruction, now,
+        output = (ReplanOutput(actionable=True, start=max(now, start).isoformat(),
+                    end=end.isoformat(), destination_start=(start if mode == 'batch' else now).isoformat())
+                  if mode else None) or (ReplanOutput(actionable=True, start=focus_window[0].isoformat(), end=focus_window[1].isoformat(), destination_start=focus_window[1].isoformat()) if focus_window else explicit_window(instruction, now)) or await planner.ai.parse_replan(instruction, now,
             {k: previous[k] for k in ('start', 'end', 'destination_start')} if previous and previous.get('status') == 'editing' else None)
         if not output.actionable:
             raise ValueError
@@ -164,15 +198,17 @@ async def preview(planner, chat_id, instruction, update_id, now=None, *, focus_t
         start, end, destination = [t.astimezone(config.tz) for t in (start, end, destination)]
         if end <= now:
             return f'The cutoff {end:%H:%M} has passed; it is now {now:%H:%M}. Choose a future window. Nothing changed.'
-        if not now - timedelta(minutes=2) <= start < end <= now + timedelta(days=7) or destination < end or destination >= now + timedelta(days=7):
+        if not now - timedelta(minutes=2) <= start < end <= now + timedelta(days=7) or (not mode and (destination < end or destination >= horizon)):
             raise ValueError
     except AIError:
         return '目前無法解析改排要求，沒有調整行程。請稍後重試。'
     except (ValueError, TypeError, OverflowError):
         return '想空出哪個時段？例如「今天現在到下午三點」。沒有調整行程。'
+    if mode:
+        start = requested[0]
     await planner.calendar.verify_owner()
-    horizon = now + timedelta(days=7)
-    events = await planner.calendar.agenda(now, horizon)
+    events = (await planner.calendar.agenda(now, horizon, deduplicate=False) if mode
+              else await planner.calendar.agenda(now, horizon))
     tasks = {t['id']: t for t in db.list_open_tasks()}
     states = {i: planner.get(i) for i in tasks}
     focus=re.search(r'(?:留給|留给)\s*(.{1,100}?(?:準備|准备))',instruction,re.I)
@@ -182,16 +218,17 @@ async def preview(planner, chat_id, instruction, update_id, now=None, *, focus_t
     study_only=bool(focus_task) or bool(re.search(r'讀書計畫|读书计划|學習計畫|学习计划|讀書安排|study plans?',instruction,re.I))
     selected, fixed, blocked = [], [], []
     focus_kept = []
+    states_by_event = {s['event_id']: i for i, s in states.items() if s and s.get('event_id')}
     for event in events:
-        window = bounds(event, config.tz)
         if event.get('status') == 'cancelled':
             continue
+        window = bounds(event, config.tz)
         if not overlaps(start, end, [window]):
             if event.get('transparency') != 'transparent':
                 fixed.append(window)
             continue
-        linked = next((i for i, s in states.items() if s and s.get('event_id') == event['id']
-                       and event.get('_calendar_id', '').casefold() in {config.calendar_id.casefold(), config.calendar_account.casefold(), 'primary'}), None)
+        linked = states_by_event.get(event['id']) if event.get('_calendar_id', '').casefold() in {
+            config.calendar_id.casefold(), config.calendar_account.casefold(), 'primary'} else None
         props = event.get('extendedProperties', {}).get('private', {})
         eligible = movable(event, config, now, allow_started=linked is not None, task_id=linked, study_state=states.get(linked)) and (not study_only or linked is not None)
         if linked is not None or props.get('chronosTask'):
@@ -200,12 +237,18 @@ async def preview(planner, chat_id, instruction, update_id, now=None, *, focus_t
                 and props.get('chronosTask') == str(linked) and props.get('chronosToken') == saved.get('token')
                 and not saved.get('pending_reschedule')
                 and window == tuple(datetime.fromisoformat(saved[k]) for k in ('start', 'end')))
+        if mode:
+            eligible = eligible and linked is not None and not booking_locked(event, states[linked])
+            if mode == 'batch' and window[0] < max(start, now):
+                eligible = False
         if eligible and focus_task and linked == focus_task["id"]:
             fixed.append(window)
             focus_kept.append({"event_id":event["id"], "etag":event.get("etag"), "calendar_id":event.get("_calendar_id", ""), "old_start":window[0].isoformat(), "old_end":window[1].isoformat()})
             continue
         if not eligible:
             reasons = []
+            if mode and linked is not None and booking_locked(event, states[linked]):
+                reasons.append('已鎖定')
             if window[1] <= now:
                 reasons.append('activity has ended')
             elif window[0] <= now and linked is None:
@@ -217,7 +260,7 @@ async def preview(planner, chat_id, instruction, update_id, now=None, *, focus_t
             if not event.get('start', {}).get('dateTime'):
                 reasons.append('all-day activity')
             reason = ', '.join(reasons) or 'ownership, course constraints, or study records could not be verified'
-            description = f"{event.get('summary', 'Untitled activity')} ({window[0]:%H:%M}–{window[1]:%H:%M}): {reason}"
+            description = f"{event.get('summary', 'Untitled activity')[:120]} ({window[0]:%H:%M}–{window[1]:%H:%M}): {reason}"
             blocked.append({'event_id': event['id'], 'calendar_id': event.get('_calendar_id', ''),
                 'etag': event.get('etag'), 'old_start': window[0].isoformat(), 'old_end': window[1].isoformat(),
                 'description': description})
@@ -227,47 +270,102 @@ async def preview(planner, chat_id, instruction, update_id, now=None, *, focus_t
             selected.append((event, window, linked))
     if focus_task and blocked:
         return "無法將整個下午留給這項任務，以下固定活動會保留：\n" + "\n".join(item["description"] for item in blocked) + "\n沒有調整行程。"
-    if not selected and not focus_title:
+    open_batch = mode == 'batch' and bool(re.search(r'未完成', instruction))
+    if not selected and not focus_title and not open_batch:
+        if mode:
+            label = f"{start:%m/%d %H:%M}–{end:%m/%d %H:%M}"
+            return task_reflow_result([f"{label} 沒有可改排的 Chronos 任務。",
+                                       *(item['description'] for item in blocked)])
         if blocked:
             return 'The window cannot be fully freed. These activities cannot be moved automatically:\n' + \
                 '\n'.join(item['description'] for item in blocked) + '\nNothing changed.'
         return 'No activities need moving in this window. Nothing changed.'
-    if len(selected) > 5:
+    if not mode and len(selected) > 5:
         return 'At most five activities can be moved at once. Choose a smaller window. Nothing changed.'
     reservations = [(datetime.fromisoformat(s['start']), datetime.fromisoformat(s['end']))
                     for s in states.values() if s and s.get('start') and s.get('status') == 'creating']
     policy = db.get_task_action_state('learning:course-calendar-policy')
-    budgets = {}
+    budgets, buckets = {}, {}
     for i in range(8):
         day = (now + timedelta(days=i)).date().isoformat()
         bucket = dict(db.get_task_action_state('learning:day:' + day) or {})
         for _, _, linked in selected:
-            if linked is not None:
+            if linked is not None and not mode:
                 bucket.pop(states[linked]['token'], None)
         budgets[day] = sum(bucket.values())
-    moves = []
-    for event, old, linked in sorted(selected, key=lambda row: row[1][0]):
-        minutes = int((old[1] - old[0]).total_seconds() / 60)
-        if old[1] - old[0] != timedelta(minutes=minutes):
-            return 'An activity has an unsupported duration. Nothing changed.'
+        buckets[day] = bucket
+    moves, unscheduled, additions = [], [], []
+    if open_batch:
+        for task_id, task in tasks.items():
+            booking = states[task_id] or {}
+            if not booking or booking.get('status') in {'queued', 'idle', 'no_slot', 'needs_replan'}:
+                if not booking_locked({}, booking):
+                    selected.append((None, None, task_id))
+    if mode:
+        fixed.extend([*reserved_windows(db), *held_windows(db)])
+    selected.sort(key=(lambda row: task_sort_key(tasks[row[2]], config.tz)) if mode
+                  else (lambda row: row[1][0]))
+    unchanged_originals = {event['id']: old for event, old, _ in selected if event}
+    for event, old, linked in selected:
         task = tasks[linked] if linked is not None else {}
-        slot = find_slot(task, now, fixed + [(start, end)], reservations, config, minutes,
-                         budgets, policy, window=(destination, horizon))
+        if old:
+            minutes = int((old[1] - old[0]).total_seconds() / 60)
+        else:
+            booking = states[linked] or {}
+            minutes = (booking.get('requested_minutes') or booking.get('minutes')
+                       or (task.get('timing') or {}).get('estimated_minutes'))
+            if not isinstance(minutes, int) or not 10 <= minutes <= 180:
+                unscheduled.append(f"{task['title'][:120]}（尚無可用的任務工時）")
+                continue
+        if old and old[1] - old[0] != timedelta(minutes=minutes):
+            return 'An activity has an unsupported duration. Nothing changed.'
+        excluded = [(start, end)] if mode != 'batch' else []
+        originals = []
+        if mode and old:
+            unchanged_originals.pop(event['id'])
+            day = old[0].date().isoformat()
+            old_load = buckets.get(day, {}).get(states[linked]['token'], 0)
+            budgets[day] -= old_load
+        if mode:
+            originals = list(unchanged_originals.values())
+        lower = max(now, destination) if mode == 'batch' else destination
+        slot = find_slot(task, now, [*fixed, *excluded, *originals], reservations, config, minutes,
+                         budgets, policy, window=(lower, horizon))
+        if mode and (not slot or slot == old):
+            if old:
+                fixed.append(old)
+                day = old[0].date().isoformat()
+                budgets[day] += old_load
+            if not slot:
+                unscheduled.append(f"{task['title'][:120]}（截止前沒有符合排程限制的空檔" + ('，保留原安排）' if old else '）'))
+            continue
         if not slot:
             return f"No slot meets the deadline, timetable, and daily limit: {event.get('summary', 'Activity')}. Nothing changed."
         fixed.append(slot)
         if linked is not None:
             day = slot[0].date().isoformat()
             budgets[day] = budgets.get(day, 0) + minutes
+        if event is None:
+            additions.append({'task_id': linked, 'task_snapshot': task_fields(task), 'title': task['title'][:120],
+                              'start': slot[0].isoformat(), 'end': slot[1].isoformat(), 'minutes': minutes,
+                              'token': sha256(f'{token}:{linked}'.encode()).hexdigest()[:32]})
+            continue
         moves.append({'event_id': event['id'], 'etag': event['etag'], 'title': event.get('summary', 'Activity')[:100],
             'task_id': linked, 'task_token': states[linked]['token'] if linked is not None else None,
             'task_snapshot': task_fields(task) if linked is not None else None,
             'old_start': old[0].isoformat(), 'old_end': old[1].isoformat(),
             'already_started': old[0] <= now,
             'start': slot[0].isoformat(), 'end': slot[1].isoformat()})
-    state = {'status': 'pending', 'token': token, 'chat_id': chat_id, 'start': start.isoformat(),
+    if mode and not moves and not additions:
+        label = f"{start:%m/%d %H:%M}–{end:%m/%d %H:%M}"
+        keep = ['未能改排：' + line for line in unscheduled]
+        keep += [item['description'] for item in blocked]
+        return task_reflow_result([f"{label} 未移動任務。", *keep])
+    state = {'task_reflow': mode, 'unscheduled': unscheduled, 'status': 'pending', 'token': token, 'chat_id': chat_id, 'start': start.isoformat(),
              'end': end.isoformat(), 'destination_start': destination.isoformat(), 'calendar_moves': moves,
              'blocked_events': blocked, 'focus_kept':focus_kept,
+             'revision_additions': additions,
+             'revision_states': {str(item['task_id']): states[item['task_id']] for item in additions},
              'focus_reservation': {'start':start.isoformat(),'end':end.isoformat(),'title':focus_title,'chat_id':chat_id} if focus_title else None,
              'focus_task': {'id':focus_task['id'],'snapshot':task_fields(focus_task)} if focus_task else None,
              'window_replan': True, 'minutes': 0, 'expires_at': (now + timedelta(hours=2)).isoformat()}
@@ -307,6 +405,8 @@ async def callback(planner, chat_id, message_id, token, action, now=None):
     if not state or state.get('token') != token or state.get('message_id') != message_id:
         return 'This proposal is no longer active. Use /replan.'
     if state['status'] == 'editing':
+        if state.get('task_reflow'):
+            return '請輸入新的完整改排指令，或輸入 /cancel 保留原安排。'
         return 'Use a fresh study-plan correction to revise this proposal.' if state.get('study_revision') else 'Enter revised constraints, e.g. "move to tomorrow or later". Use /cancel to cancel or /replan to choose another window.'
     if state['status'] == 'cancelled':
         return 'Cancelled. Original calendar events kept.'
@@ -316,13 +416,25 @@ async def callback(planner, chat_id, message_id, token, action, now=None):
         return 'These calendar changes have already been applied.'
     if action != 'allow':
         return 'Changes are being reconciled. Use Allow to check their result.'
-    await planner.calendar.verify_owner()
+    lease = None
+    if state.get('task_reflow'):
+        lease = uuid4().hex
+        writer = db.mutate_task_action_state('learning:tick', lambda old: {
+            'claim': lease, 'until': (now + timedelta(minutes=10)).isoformat()}
+            if not old or old['until'] <= now.isoformat() else old)
+        if writer['claim'] != lease:
+            return '另一項排程正在處理。稍候再按原卡的 Allow。'
     try:
+        if lease:
+            state = db.get_task_action_state(key(chat_id))
+            if state.get('status') == 'done':
+                return '這次改排已完成。'
+        await planner.calendar.verify_owner()
         await apply(planner, {}, state, now)
         if state.get("focus_reservation"):
             from .planning_holds import save as save_hold
             save_hold(db,state["token"],[state["focus_reservation"]],now)
-        if state.get('study_revision'):
+        if state.get('study_revision') or state.get('revision_additions'):
             from .study_revision import finish
             finish(planner, state)
     except ReflowReviewError:
@@ -332,10 +444,22 @@ async def callback(planner, chat_id, message_id, token, action, now=None):
             return 'The arrangement changed before any writes. Use Edit for a fresh proposal, or Cancel. Nothing changed.'
         await reconcile(planner, state)
         return 'Recovery paused because an activity changed. Check Calendar before retrying Allow.'
-    except CalendarError:
-        await reconcile(planner, state)
+    except CalendarError as error:
+        try:
+            await reconcile(planner, state)
+        except CalendarError:
+            if state.get('task_reflow'):
+                return f"Calendar 變更暫停，尚未核對所有結果。{error} 請用原卡的 Allow 重試。"
+            raise
+        if state.get('task_reflow'):
+            return f"Calendar 變更暫停。{error} 請用原卡的 Allow 繼續核對。"
         return 'Calendar changes paused. Some moves may already have succeeded. Tap Allow to recover; check Calendar if an activity changed externally.'
-    db.mutate_task_action_state(key(chat_id), lambda old: {**old, 'status': 'done'} if old.get('token') == token else old)
+    else:
+        db.mutate_task_action_state(key(chat_id), lambda old: {**old, 'status': 'done'} if old.get('token') == token else old)
+    finally:
+        if lease:
+            db.mutate_task_action_state('learning:tick', lambda old:
+                {**old, 'until': now.isoformat()} if old and old['claim'] == lease else old)
     if state.get('study_revision'):
         lines = ['Calendar updated.' if state['calendar_moves'] else 'Study plan reviewed.']
         lines += [f"{m['title']}: {m['start'][11:16]}–{m['end'][11:16]} · {m['minutes']} minutes" for m in state['calendar_moves']]
@@ -347,4 +471,14 @@ async def callback(planner, chat_id, message_id, token, action, now=None):
     if state.get('focus_reservation'):
         return {'messages':[{'text':'下午已保留給'+state['focus_reservation']['title']+'。已移開 '+str(len(state['calendar_moves']))+' 項讀書安排；固定活動保持原安排。用 /today 可查看目前結果。',
             'reply_markup':{'inline_keyboard':[[{'text':'解除這段保留','callback_data':'replan:release:'+token}]]}}]}
+    if state.get('task_reflow'):
+        label = f"{state['start'][:16]}–{state['end'][:16]}".replace('T', ' ')
+        lines = [f"{label} 已移動 {len(state['calendar_moves'])} 項任務。"]
+        lines += [f"{m['title']} → {m['start'][:16]}–{m['end'][11:16]}".replace('T', ' ', 1)
+                  for m in state['calendar_moves']]
+        lines += [f"{item['title']} → {item['start'][:16].replace('T', ' ')}（待原流程確認）"
+                  for item in state.get('revision_additions', [])]
+        lines += ['未能改排：' + line for line in state.get('unscheduled', [])]
+        lines += ['保留行程：' + item['description'] for item in state.get('blocked_events', [])]
+        return task_reflow_result(lines)
     return 'Calendar updated.\n' + '\n'.join(f"{m['title']}: {m['old_start'][:16]} → {m['start'][:16]}" for m in state['calendar_moves'])

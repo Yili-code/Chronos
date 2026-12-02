@@ -7,7 +7,7 @@ from .study_reflow import bounds
 from .study_reschedule import scheduling_inputs
 
 
-async def adjustment_card(planner, task, state, now):
+async def adjustment_card(planner, task, state, now, *, requested_day=None):
     cfg = planner.settings
     stop = now + timedelta(days=7)
     binding = dict(task_id=task['id'], token=state['token'], mode='booked',
@@ -19,16 +19,19 @@ async def adjustment_card(planner, task, state, now):
         await planner.calendar.verify_owner()
         events = await planner.calendar.agenda(now, stop)
         busy, reserved, budget, policy = scheduling_inputs(planner, task['id'], state, events, now, 8)
-        upcoming = sorted(((bounds(e, cfg.tz), e) for e in events), key=lambda item: item[0])
+        related_day = requested_day or start.date()
+        upcoming = sorted(((bounds(e, cfg.tz), e) for e in events), key=lambda item: (
+            item[0][0].date() != related_day, item[0]))
         lines.append("近期行程（最多顯示 8 筆）")
         for (begin, finish), event in upcoming[:8]:
             lines.append(f"{begin:%m/%d %H:%M}–{finish:%m/%d %H:%M} {event.get('summary', '忙碌')[:60]}")
         if not upcoming:
             lines.append("未來七天沒有其他行程。")
-        lines.append("接下來三天的行事曆空檔（工作時段內）")
+        lines.append("相關日期的行事曆空檔（工作時段內）")
         occupied = sorted(bounds(e, cfg.tz) for e in events if e.get("transparency") != "transparent")
-        for offset in range(3):
-            day = now.date() + timedelta(days=offset)
+        days = {now.date() + timedelta(days=offset) for offset in range(3)}
+        days.update(day for day in (start.date(), related_day) if now.date() <= day <= stop.date())
+        for day in sorted(days):
             midnight = datetime.combine(day, time(), cfg.tz)
             cursor = max(now, midnight + timedelta(hours=cfg.learning_start_hour))
             limit = midnight + timedelta(hours=cfg.learning_end_hour)
@@ -42,9 +45,15 @@ async def adjustment_card(planner, task, state, now):
             lines.append(f"{day:%m/%d} " + ("、".join(gaps[:6]) or "無空檔") + (" 等" if len(gaps) > 6 else ""))
         lines.append("最早可用空檔")
         cursor = now
+        if requested_day and now.date() < requested_day <= stop.date():
+            cursor = datetime.combine(requested_day, time(), cfg.tz)
+        choices_start = cursor
         while len(buttons) < 3:
             slot = find_slot(task, now, busy, reserved, cfg, state['minutes'], budget, policy,
                              window=(cursor, stop))
+            if not slot and not buttons and choices_start != now:
+                choices_start = cursor = now
+                continue
             if not slot:
                 break
             begin, finish = slot

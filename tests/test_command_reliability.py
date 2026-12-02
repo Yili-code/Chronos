@@ -295,7 +295,7 @@ def test_high_risk_command(command_scenario,command_model_config,monkeypatch,cas
             assert {t['id']:s['planner'].get(t['id']) for t in before}==before_plans
             assert any(w in reply for w in ['不足','截止','已過','過了','passed','超過','limit','無法','容量']),reply
         if expect=='blocked':
-            assert any(w in reply for w in ['conflict','不符合','No alternative','No slot','無法','找不到','unchanged']),reply
+            assert any(w in reply for w in ['conflict','不符合','No alternative','No slot','無法','找不到','unchanged','重疊','原安排沒有變更']),reply
         if expect in {'reschedule','reschedule_window'}:
             current=s['planner'].get(target['id'])
             if expect=='reschedule':
