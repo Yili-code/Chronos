@@ -7,6 +7,7 @@ from .calendar_ownership import owned_single_event
 from .google_calendar import CalendarError
 from .study_reflow import bounds
 from .task_actions import task_fields
+from .task_timing import task_sort_key
 
 NOTICES = 'learning:timeout-outbox'
 MOVES = 'learning:timeout-moves'
@@ -39,7 +40,55 @@ def hold_reply(planner, task_id, message_id, now):
                 and state.get('token') == ref['token'] and not state.get('timeout_move'))
 
 
-async def process(planner, task, state, now):
+def manually_eligible(task, state, now):
+    status = state.get('status')
+    end = state.get('end')
+    return (status in {'scheduled', 'awaiting_feedback', 'needs_replan'}
+            and (status != 'needs_replan' or state.get('delivery') == 'timeout_result')
+            and bool(state.get('event_id') and end)
+            and datetime.fromisoformat(end) <= now
+            and not any(state.get(key) for key in (
+                'feedback', 'partial_draft', 'pending_reschedule', 'timeout_move',
+                'reset_remaining_sessions', 'split_operation', 'locked', 'pinned'))
+            and state.get('feedback_interaction_until', '') <= now.isoformat()
+            and task_fields(task) == state.get('snapshot'))
+
+
+async def replan_unreported(planner, now, *, update_id=None):
+    db = planner.db
+    claim = uuid4().hex
+    lease = db.mutate_task_action_state('learning:tick', lambda old:
+        {'claim': claim, 'until': (now + timedelta(minutes=10)).isoformat()}
+        if not old or old['until'] <= now.isoformat() else old)
+    if lease['claim'] != claim:
+        return '排程正在處理，請稍後再試 /replan_unreported。'
+    try:
+        from .study_reset import ACTIVE, KEY
+        if (db.get_task_action_state(KEY) or {}).get('status') in ACTIVE:
+            return '行事曆重建尚在處理，完成後可再執行 /replan_unreported。'
+        candidates = [(task, state) for task in db.list_open_tasks()
+                      if manually_eligible(task, state := planner.get(task['id']) or {}, now)
+                      and (update_id is None or state.get('unreported_update_id') != update_id)]
+        if not candidates:
+            return '沒有符合條件的任務。'
+        candidates.sort(key=lambda pair: task_sort_key(pair[0], planner.settings.tz))
+        counts = {'moved': 0, 'unplaced': 0, 'changed': 0, 'checking': 0}
+        for task, state in candidates:
+            try:
+                result = await process(planner, task, state, now, manual=True, update_id=update_id)
+            except CalendarError:
+                result = 'checking' if (planner.get(task['id']) or {}).get('timeout_move') else 'changed'
+            counts[result or 'changed'] += 1
+        return (f"共 {len(candidates)} 項已過時段且未回報的任務。"
+                f"已重排 {counts['moved']} 項，無法重排 {counts['unplaced']} 項，"
+                f"行程有變更或無法核對 {counts['changed']} 項，等待同步核對 {counts['checking']} 項。"
+                "\n個別結果會透過 Telegram 通知，也可用 /plan 查看。")
+    finally:
+        db.mutate_task_action_state('learning:tick', lambda old:
+            {**old, 'until': now.isoformat()} if old and old.get('claim') == claim else old)
+
+
+async def process(planner, task, state, now, *, manual=False, update_id=None):
     from .backward_planning import reserved_windows
     from .learning_calendar import find_slot
     from .replan_time import booking_locked
@@ -47,7 +96,8 @@ async def process(planner, task, state, now):
 
     db, cfg = planner.db, planner.settings
     if not state.get('timeout_move'):
-        if not eligible(task, state, now):
+        check = manually_eligible if manual else eligible
+        if not check(task, state, now):
             return
         await planner.calendar.verify_owner()
         event = await planner.calendar.event(state['event_id'])
@@ -61,13 +111,14 @@ async def process(planner, task, state, now):
         busy, reservations, budgets, policy = scheduling_inputs(planner, task['id'], state, events, now, 8)
         slot = find_slot(task, now, [*busy, *reserved_windows(db)], reservations, cfg, state['minutes'],
                          budgets, policy, window=(now, horizon))
-        operation = {'id': uuid4().hex, 'etag': event['etag'],
-                     'slot': [value.isoformat() for value in slot] if slot else None}
+        operation = {'id': uuid4().hex, 'etag': event['etag'], 'manual': manual,
+                     'slot': [value.isoformat() for value in slot] if slot else None,
+                     'update_id': update_id}
         def claim():
             current = planner.get(task['id'])
             live = db.get_task(task['id'])
             index = db.get_task_action_state(MOVES) or {}
-            if current != state or not live or live['status'] != 'open' or not eligible(live, current, now):
+            if current != state or not live or live['status'] != 'open' or not check(live, current, now):
                 return False
             db._save_task_action_state(MOVES, {**index, str(task['id']): operation['id']})
             db._save_task_action_state(f"learning:task:{task['id']}", {**state, 'timeout_move': operation})
@@ -137,8 +188,10 @@ async def process(planner, task, state, now):
         updated = {k: v for k, v in current.items()
                    if k not in {'timeout_move', 'feedback_sent_at', 'feedback_interaction_until',
                                 'partial_draft', 'superseded_schedule_id', 'nightly_slot'}}
-        updated['timeout_replanned'] = True
+        updated['timeout_replanned'] = current.get('timeout_replanned', False) or not operation.get('manual')
         updated['delivery'] = 'timeout_result'
+        if operation.get('manual') and operation.get('update_id') is not None:
+            updated['unreported_update_id'] = operation['update_id']
         if not failure:
             updated.update(start=slot[0], end=slot[1], status='scheduled', message_id=None)
             buckets[state['start'][:10]].pop(state['token'], None)
@@ -151,15 +204,18 @@ async def process(planner, task, state, now):
             updated['status'] = 'finished'
         notice = {'status': 'pending', 'task_id': task['id'], 'title': task['title'][:160],
                   'old': [state['start'], state['end']], 'new': slot if not failure else None,
-                  'failure': failure, 'source': 'no_feedback_timeout', 'chat_id': cfg.telegram_chat_id}
+                  'failure': failure, 'source': 'manual_unreported' if operation.get('manual') else 'no_feedback_timeout',
+                  'chat_id': cfg.telegram_chat_id}
         moves.pop(str(task['id']), None)
         db._save_task_action_state(MOVES, moves)
         if live and live['status'] == 'open':
             db._save_task_action_state(notice_key(operation['id']), notice)
             db._save_task_action_state(NOTICES, {**index, operation['id']: True})
         db._save_task_action_state(f"learning:task:{task['id']}", updated)
+        if live and live['status'] == 'open':
+            return "unplaced" if failure else "moved"
 
-    db._run_task_action(finish)
+    return db._run_task_action(finish)
 
 
 async def recover(planner, now):
@@ -211,7 +267,10 @@ async def deliver(planner, now=None):
             return f'{a:%m/%d %H:%M}–{b:%m/%d %H:%M}' if a.date() != b.date() else f'{a:%m/%d %H:%M}–{b:%H:%M}'
 
         outcome = ('任務已自動重新安排' if notice['new'] else '任務未能自動重新安排')
-        text = '\n'.join([outcome, notice['title'], '原因：超過 60 分鐘未回報進度',
+        reason = '已過安排時間且未回報進度' if notice.get('source') == 'manual_unreported' else '超過 60 分鐘未回報進度'
+        if notice.get('source') == 'manual_unreported':
+            outcome = '任務已重新安排' if notice['new'] else '任務未能重新安排'
+        text = '\n'.join([outcome, notice['title'], '原因：' + reason,
                          '原安排：' + label(notice['old']),
                          '新安排：' + label(notice['new']) if notice['new'] else notice['failure']])
         try:

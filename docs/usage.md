@@ -35,7 +35,7 @@
 
 ## 快捷入口
 
-`/task` 任務、`/plan` 計畫、`/today` 今天剩餘行程（現在至午夜，含進行中與全天行程）、`/tomorrow` 明天、`/free` 空檔、`/info` 簡短說明。選單只列不需參數的入口。完成任務可直接說名稱，或輸入 `/done 1` 完成目前清單第 1 項。`/done 7 8 9 10` 可一次完成多項，所有順位都以同一份清單為準。重複的順位只處理一次，任一順位不存在時整批保留。
+`/task` 任務、`/plan` 計畫、`/today` 今天剩餘行程（現在至午夜，含進行中與全天行程）、`/tomorrow` 明天、`/free` 空檔、`/info` 簡短說明。選單只列不需參數的入口。/replan_unreported 會依截止時間重排仍在任務清單、原時段已過且未回報的任務。完成任務可直接說名稱，或輸入 `/done 1` 完成目前清單第 1 項。`/done 7 8 9 10` 可一次完成多項，所有順位都以同一份清單為準。重複的順位只處理一次，任一順位不存在時整批保留。
 
 `/today` 與 `/tomorrow` 都以時間、名稱分兩行顯示；`/today` 若行程連結到帶有 hashtag 的 Chronos 任務，會以 `時間 · #hashtag` 顯示，沒有 hashtag 時只顯示時間。
 
@@ -73,7 +73,7 @@
 
 設定見 [本機啟動](getting-started.md)，排程細節見 [Google Calendar](learning-calendar.md) 與 [期限拆解](backward-planning.md)。
 
-維護者可執行 `python -m chronos.telegram_menu`，將 owner 選單替換為上述六項並讀回驗證。程式修改、Git 推送與正式部署是不同步驟。
+維護者可執行 `python -m chronos.telegram_menu`，將 owner 選單替換為上述七項並讀回驗證。程式修改、Git 推送與正式部署是不同步驟。
 
 
 TronClass 匯入的作業使用可讀的課程英文簡稱：`#DB`（Database Systems）、`#CA`（Computer Architecture）、`#ISPM`（Information Security Practice and Management）、`#OS`（Operating Systems）、`#GA`（Graph Algorithms）、`#SE`（Software Engineering）、`#CP`（Introduction to Competitive Programming）。課程 ID 僅作來源識別；既有數字課程標籤在任務卡與清單顯示時轉成同一簡稱，不改寫既有資料或使用者設定的別名。未登錄的課程不產生數字標籤。新增追蹤課程時必須一併登錄簡稱，測試會檢查課表與映射是否完整對應。

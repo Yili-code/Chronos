@@ -7,6 +7,7 @@ from chronos import feedback_timeout
 from chronos.google_calendar import CalendarError
 from chronos.task_actions import task_fields
 from test_learning_calendar import NOW, setup
+from test_system import system
 
 
 def booking(setup):
@@ -132,3 +133,56 @@ async def test_concurrent_task_completion_restores_already_moved_event(setup):
     assert planner.get(task['id'])['status'] == 'finished'
     await feedback_timeout.deliver(planner, NOW)
     bot.send_message.assert_not_awaited()
+
+@pytest.mark.asyncio
+async def test_manual_batch_runs_before_feedback_and_ignores_future_and_reported(setup):
+    planner, task, calendar, bot, state, event = booking(setup)
+    state.update(status='scheduled', delivery='scheduled_sent')
+    state.pop('feedback_sent_at')
+    planner.update(task['id'], lambda _: state)
+    for name, changes in (
+        ('future', {'end': (NOW + timedelta(hours=1)).isoformat()}),
+        ('reported', {'feedback': {'outcome': 'partial'}}),
+        ('interactive', {'feedback_interaction_until': (NOW + timedelta(minutes=10)).isoformat()}),
+        ('cancelled', {'status': 'cancelled'}),
+    ):
+        other = planner.db.create_task(name, None, None, NOW)
+        planner.update(other['id'], lambda _: {
+            **state, 'snapshot': task_fields(other), 'event_id': name, **changes})
+
+    async def move(event_id, body, etag):
+        assert event_id == state['event_id']
+        event.update(body, etag='moved')
+    calendar.move_event.side_effect = move
+    result = await feedback_timeout.replan_unreported(planner, NOW)
+    assert '已重排 1 項' in result
+    calendar.move_event.assert_awaited_once()
+    assert await feedback_timeout.replan_unreported(planner, NOW) == '沒有符合條件的任務。'
+    await feedback_timeout.deliver(planner, NOW)
+    reply = bot.send_message.await_args.args[1]
+    assert '已過安排時間且未回報進度' in reply and '60 分鐘' not in reply
+
+
+@pytest.mark.asyncio
+async def test_command_routes_owner_only_and_normalizes_bot_suffix(system, monkeypatch):
+    from unittest.mock import AsyncMock
+    from chronos import main
+    _, _, _, settings = system
+    settings.enable_learning_calendar = True
+    batch = AsyncMock(return_value='replanned')
+    monkeypatch.setattr(feedback_timeout, 'replan_unreported', batch)
+    command = '/replan_unreported@ChronosBot'
+    assert (await main.prepare_message(command, chat_id=999, update_id=1))() != 'replanned'
+    batch.assert_not_awaited()
+    assert (await main.prepare_message(command, chat_id=settings.telegram_chat_id, update_id=2))() == 'replanned'
+    batch.assert_awaited_once()
+
+@pytest.mark.asyncio
+async def test_manual_batch_replay_does_not_queue_a_second_no_slot_notice(setup, monkeypatch):
+    from chronos import learning_calendar
+    planner, task, calendar, bot, state, _ = booking(setup)
+    monkeypatch.setattr(learning_calendar, 'find_slot', lambda *a, **k: None)
+    assert '無法重排 1 項' in await feedback_timeout.replan_unreported(planner, NOW, update_id=42)
+    assert await feedback_timeout.replan_unreported(planner, NOW, update_id=42) == '沒有符合條件的任務。'
+    assert len(planner.db.get_task_action_state(feedback_timeout.NOTICES)) == 1
+    calendar.move_event.assert_not_awaited()
