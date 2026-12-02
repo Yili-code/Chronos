@@ -41,6 +41,8 @@
 
 `/start` 直接顯示目前任務清單，與 `/tasks` 相同；操作說明仍可用 `/info` 查看。
 
+每日 08:00 例行送出的第一份行程會保留。當天後續的行程刷新可以替換前一份刷新訊息。
+
 直接回覆新產生的 `/today` 清單，可用完整任務名稱或「第一個」等順位完成、調整已連結的任務。順位依被回覆的那則行程訊息，與 `/done 1` 的全域任務順位不同。缺少目標或時間會追問；跨日或任務已變更時需重新 `/today`。目前一次操作一項，未連結任務的 Calendar 活動需到 Calendar 修改或取消。舊訊息不會補建回覆綁定。
 
 自然語言查行程可指定活動名稱，例如「九點過後是否有 AtCoder competition？」會保留時段與名稱條件，僅列出標題相符的活動。沒有相符結果時會明確說明；Calendar 讀取失敗不會被當成沒有活動。這是查詢行事曆，並非查詢外部賽事網站。
@@ -111,7 +113,7 @@ Greetings, thanks, identity questions and explicit no-change acknowledgements re
 
 ### Follow up on a scheduled work session
 
-After a verified work block ends, Chronos asks what happened. No reply means the outcome is unknown, not that the task was skipped or completed. One additional check-in is allowed after 24 hours during working hours; uncertain delivery is not automatically retried.
+After a verified work block ends, Chronos asks whether you completed it, made partial progress, have not started, or want to reschedule. A successfully delivered check-in gives you 60 minutes to reply. Starting a reply gives you an additional 15-minute interaction window. If an eligible task still has no outcome, Chronos may move its existing Calendar event once. The task stays open. Tap 已讀 to dismiss the result notice. If no valid slot is available, the old event stays in place. Older check-ins without a confirmed send time still use the 24-hour reminder.
 
 Choose **Did not start** to record zero work. Chronos asks what prevented the start, shows the unchanged deadline and repeated non-start count, then offers another time, a shorter session when possible, deferral, or stopping further planning. A new work session uses the existing Calendar conflict, deadline and capacity checks. Routine sessions are scheduled automatically by default; exceptions require a decision. Shorter means a shorter first session, not a claim that the entire task needs less work.
 
