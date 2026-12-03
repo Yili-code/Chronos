@@ -186,3 +186,37 @@ async def test_manual_batch_replay_does_not_queue_a_second_no_slot_notice(setup,
     assert await feedback_timeout.replan_unreported(planner, NOW, update_id=42) == '沒有符合條件的任務。'
     assert len(planner.db.get_task_action_state(feedback_timeout.NOTICES)) == 1
     calendar.move_event.assert_not_awaited()
+
+@pytest.mark.asyncio
+async def test_auto_move_retires_old_checkin_and_keeps_result_notice(setup):
+    planner, task, calendar, bot, state, event = booking(setup)
+    async def move(event_id, body, etag):
+        event.update(body, etag='moved')
+    calendar.move_event.side_effect = move
+
+    assert await feedback_timeout.process(planner, task, state, NOW) == 'moved'
+    args = bot.track_delivery.await_args
+    assert args.args[0]['result']['message_id'] == state['message_id']
+    assert args.kwargs['requires_reply'] is False
+    await feedback_timeout.deliver(planner, NOW)
+    assert bot.track_delivery.await_args.kwargs['deadline'] == args.kwargs['deadline']
+    assert bot.send_message.await_args.kwargs['requires_response'] is True
+
+@pytest.mark.asyncio
+async def test_auto_move_retires_only_the_linked_course_prompt(setup):
+    from chronos.course_tracking import ProgressSession, ProgressStatus
+    planner, task, calendar, bot, state, event = booking(setup)
+    planner.db.create_course_session(ProgressSession(
+        'linked', 'database', 'Database', NOW.date(), 73, ProgressStatus.PENDING, 0,
+        survey_task_id=task['id']))
+    planner.db.create_course_session(ProgressSession(
+        'unlinked', 'database', 'Database', NOW.date(), 74, ProgressStatus.PENDING, 0))
+
+    async def move(event_id, body, etag):
+        event.update(body, etag='moved')
+    calendar.move_event.side_effect = move
+    assert await feedback_timeout.process(planner, task, state, NOW) == 'moved'
+    assert {call.args[0]['result']['message_id'] for call in bot.track_delivery.await_args_list} == {50, 73}
+    assert planner.db.get_task_action_state('course-progress-retired:linked') == {'retired': True}
+    assert planner.db.get_course_session('linked').status == ProgressStatus.PENDING
+    assert planner.db.get_task_action_state('course-progress-retired:unlinked') is None

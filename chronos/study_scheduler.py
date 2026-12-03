@@ -74,7 +74,8 @@ async def tick_study(db, telegram, chat_id: int, now: datetime) -> dict:
             continue
         session = db.mutate_course_session(session.session_id,
             lambda current: mark_missed_at_day_end(current, local_date=now.date()))
-        if suppress_course(session.course_key, session.class_date):
+        if (suppress_course(session.course_key, session.class_date)
+                or db.get_task_action_state('course-progress-retired:' + session.session_id)):
             continue
         if session.status in {ProgressStatus.ANSWERED, ProgressStatus.MISSED} or session.reminder_count >= 2:
             continue
