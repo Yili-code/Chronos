@@ -326,3 +326,22 @@ async def test_telegram_update_is_acknowledged_before_waiting_for_expiry(system,
             finish_cleanup.set()
             result = await response
     assert result.status_code == 200
+
+@pytest.mark.asyncio
+async def test_midnight_deadline_survives_restart_without_waiting_on_daytime_request(monkeypatch):
+    from types import SimpleNamespace
+    from chronos import message_lifecycle
+    from chronos.message_lifecycle import MessageExpiry
+    now = 1000
+    monkeypatch.setattr(message_lifecycle, 'time', SimpleNamespace(time=lambda: now))
+    bot = AsyncMock()
+    bot.request.return_value = {'ok': True}
+    expiry = MessageExpiry(bot)
+    await expiry.track({'ok': True, 'result': {'message_id': 42}}, 123, requires_reply=False, deadline=2000)
+    await expiry.drain()
+    bot.request.assert_not_awaited()
+    restarted = MessageExpiry(bot)
+    restarted.memory = expiry.read()
+    now = 2000
+    await restarted.drain(wait=False)
+    bot.request.assert_awaited_once_with('deleteMessage', {'chat_id': 123, 'message_id': 42})

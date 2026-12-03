@@ -179,8 +179,24 @@ async def send_evening_agenda(db, calendar, telegram, settings, now=None):
     return {"sent": len(state["parts"]), "for_date": day.isoformat()}
 
 
+async def expire_legacy_agenda(db, telegram, settings, now):
+    if not settings.telegram_chat_id:
+        return
+    key = "morning:agenda:" + (now.date() - timedelta(days=1)).isoformat()
+    state = db.get_task_action_state(key) or {}
+    if not state or state.get("expiry_managed"):
+        return
+    ids = dict.fromkeys(i for field in ("message_ids", "protected_message_ids", "old_message_ids")
+                        for i in state.get(field, []))
+    for message_id in ids:
+        await telegram.track_delivery({"ok": True, "result": {"message_id": message_id}},
+                                      settings.telegram_chat_id, requires_reply=False,
+                                      deadline=now.timestamp())
+    db.mutate_task_action_state(key, lambda old: {**old, "expiry_managed": True} if old == state else old)
+
+
 async def send_today_agenda(db, calendar, telegram, settings, now=None):
-    """Keep the daily opener; replace only subsequent refresh messages."""
+    """Publish one current agenda, with all pages due to expire at local midnight."""
     if not settings.enable_learning_calendar:
         return {"enabled": False}
     now = (now or datetime.now(settings.tz)).astimezone(settings.tz)
@@ -198,17 +214,15 @@ async def send_today_agenda(db, calendar, telegram, settings, now=None):
 
     if state and state.get("status") in {"sending", "deleting", "uncertain"}:
         raise RuntimeError("Today's agenda delivery needs inspection; no duplicate was sent.")
-    if state and state.get("status") == "sent" and state.get("fingerprint") == fingerprint:
+    if state and state.get("status") == "sent" and state.get("fingerprint") == fingerprint and state.get("expiry_managed"):
         return {"changed": False, "for_date": day.isoformat()}
 
     claim = uuid4().hex
     if state and state.get("status") == "sent":
-        protected = state.get("protected_message_ids", state.get("message_ids", []))
-        old_message_ids = [i for i in state.get("message_ids", []) if i not in protected]
+        old_message_ids = list(dict.fromkeys([*state.get("protected_message_ids", []), *state.get("message_ids", [])]))
         claimed = db.mutate_task_action_state(key, lambda old: {
             "status": "deleting", "claim": claim, "fingerprint": fingerprint,
             "parts": parts, "old_message_ids": old_message_ids, "next_delete": 0,
-            "protected_message_ids": protected,
             "message_ids": [], "next_send": 0,
         } if old == state else old)
         if claimed.get("claim") != claim:
@@ -251,6 +265,8 @@ async def send_today_agenda(db, calendar, telegram, settings, now=None):
             message_id = message.get("message_id")
             if not isinstance(message_id, int):
                 raise RuntimeError("Today's agenda send needs inspection; Telegram returned no message ID.")
+            await telegram.track_delivery(result, settings.telegram_chat_id, requires_reply=False,
+                                          deadline=(start + timedelta(days=1)).timestamp())
             claimed = db.mutate_task_action_state(key, lambda old: {
                 **old, "message_ids": [*old["message_ids"], message_id],
                 "next_send": old["next_send"] + 1,
@@ -266,7 +282,7 @@ async def send_today_agenda(db, calendar, telegram, settings, now=None):
         raise
 
     db.mutate_task_action_state(key, lambda old: {
-        **old, "status": "sent", "claim": None,
+        **old, "status": "sent", "claim": None, "expiry_managed": True,
         "old_message_ids": [], "next_delete": 0, "next_send": 0,
     } if old and old.get("claim") == claim else old)
     return {"sent": len(parts), "changed": bool(state), "for_date": day.isoformat()}

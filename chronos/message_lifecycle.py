@@ -8,6 +8,7 @@ import time
 
 KEY = 'telegram:message-expiry'
 SECONDS = 15
+INLINE_WAIT_SECONDS = 60
 MAIL_READ_PREFIX = 'mail-digest-read:'
 
 
@@ -75,7 +76,11 @@ class MessageExpiry:
         delay = SECONDS if delete_after_seconds in (None, 7) else delete_after_seconds
         entry = {'chat_id': chat_id, 'message_id': message_id,
                  'delete_at': deadline if deadline is not None else time.time() + delay}
+        if deadline is not None and self.read().get(key) == entry:
+            return
         self.mutate(lambda old: {**old, key: entry})
+        if entry["delete_at"] > time.time() + INLINE_WAIT_SECONDS:
+            return  # The persisted deadline will be picked up by a later drain.
         task = asyncio.create_task(self.expire(key, entry))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
@@ -101,7 +106,8 @@ class MessageExpiry:
             await asyncio.gather(*running, return_exceptions=True)
             return  # A failed deletion retries on the next request/job, not a tight loop.
         pending = self.read()
-        due = [(key,entry) for key,entry in pending.items() if wait or entry['delete_at'] <= time.time()]
+        cutoff = time.time() + (INLINE_WAIT_SECONDS if wait else 0)
+        due = [(key, entry) for key, entry in pending.items() if entry['delete_at'] <= cutoff]
         if due:
             await asyncio.gather(*(self.expire(key,entry) for key,entry in due), return_exceptions=True)
 
