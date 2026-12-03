@@ -176,6 +176,18 @@ async def process(planner, task, state, now, *, manual=False, update_id=None):
     else:
         failure = '截止前找不到符合時長、行程與工時限制的空檔。可用 /plan 調整。'
 
+    feedback_ids = []
+    course_session = None
+    if not failure and not operation.get('manual'):
+        if state.get('delivery') == 'feedback_sent' and state.get('message_id'):
+            feedback_ids.append(state['message_id'])
+        course_session = db.get_course_session_by_survey_task(task['id'])
+        if course_session and course_session.reply_message_id is None:
+            feedback_ids.append(course_session.prompt_message_id)
+        else:
+            course_session = None
+    retire_at = datetime.now(cfg.tz).timestamp() + 3 if feedback_ids else None
+
     def finish():
         current = planner.get(task['id'])
         live = db.get_task(task['id'])
@@ -205,17 +217,26 @@ async def process(planner, task, state, now, *, manual=False, update_id=None):
         notice = {'status': 'pending', 'task_id': task['id'], 'title': task['title'][:160],
                   'old': [state['start'], state['end']], 'new': slot if not failure else None,
                   'failure': failure, 'source': 'manual_unreported' if operation.get('manual') else 'no_feedback_timeout',
-                  'chat_id': cfg.telegram_chat_id}
+                  'chat_id': cfg.telegram_chat_id,
+                  'retire_feedback_ids': list(dict.fromkeys(feedback_ids)),
+                  'retire_feedback_at': retire_at}
         moves.pop(str(task['id']), None)
         db._save_task_action_state(MOVES, moves)
         if live and live['status'] == 'open':
+            if course_session:
+                db._save_task_action_state('course-progress-retired:' + course_session.session_id, {'retired': True})
             db._save_task_action_state(notice_key(operation['id']), notice)
             db._save_task_action_state(NOTICES, {**index, operation['id']: True})
         db._save_task_action_state(f"learning:task:{task['id']}", updated)
         if live and live['status'] == 'open':
             return "unplaced" if failure else "moved"
 
-    return db._run_task_action(finish)
+    outcome = db._run_task_action(finish)
+    if outcome == 'moved':
+        for feedback_id in dict.fromkeys(feedback_ids):
+            await planner.telegram.track_delivery({'ok': True, 'result': {'message_id': feedback_id}},
+                                                  cfg.telegram_chat_id, requires_reply=False, deadline=retire_at)
+    return outcome
 
 
 async def recover(planner, now):
@@ -261,6 +282,11 @@ async def deliver(planner, now=None):
                     db._save_task_action_state(NOTICES, index)
                 db._run_task_action(close_uncertain)
             continue
+
+        for feedback_id in notice.get('retire_feedback_ids', []):
+            await planner.telegram.track_delivery(
+                {'ok': True, 'result': {'message_id': feedback_id}},
+                notice['chat_id'], requires_reply=False, deadline=notice['retire_feedback_at'])
 
         def label(pair):
             a, b = (datetime.fromisoformat(value).astimezone(planner.settings.tz) for value in pair)

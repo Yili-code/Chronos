@@ -591,6 +591,10 @@ class FirestoreDatabase(TaskActions):
 
         return self._run_transaction(create)
 
+    def get_course_session_by_survey_task(self, task_id: int) -> ProgressSession | None:
+        query = self.course_sessions.where(filter=FieldFilter("survey_task_id", "==", task_id))
+        return next((session_from_firestore(snapshot.to_dict()) for snapshot in query.stream()), None)
+
     def get_course_session_by_prompt(self, prompt_id: int) -> ProgressSession | None:
         query = self.course_sessions.where(
             filter=FieldFilter("prompt_message_id", "==", prompt_id)

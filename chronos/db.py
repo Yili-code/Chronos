@@ -655,6 +655,13 @@ class Database(TaskActions):
             )
         return self.get_course_session(session.session_id) or session
 
+    def get_course_session_by_survey_task(self, task_id: int) -> ProgressSession | None:
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM course_sessions WHERE survey_task_id = ?", (task_id,)
+            ).fetchone()
+        return session_from_firestore(dict(row)) if row else None
+
     def get_course_session_by_prompt(self, prompt_id: int) -> ProgressSession | None:
         with self.connect() as connection:
             row = connection.execute(

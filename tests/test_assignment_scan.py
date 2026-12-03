@@ -62,7 +62,7 @@ def test_successful_empty_scan_sends_one_status(tmp_path):
     assert not second["no_new_status_sent"]
     assert bot.send_message.await_count == 1
     bot.send_message.assert_awaited_once_with(123, "TronClass 掃描完成：沒有新作業。",
-        reply_markup={"inline_keyboard": [[{"text": "已讀", "callback_data": "assignment-scan:2026-10-25:no-new"}]]})
+        reply_markup={"inline_keyboard": [[{"text": "已讀", "callback_data": "assignment-scan:2026-10-25:no-new"}]]}, requires_response=True)
 
 
 def test_read_button_only_schedules_the_saved_notice(system, monkeypatch):
@@ -93,7 +93,7 @@ def test_read_button_only_schedules_the_saved_notice(system, monkeypatch):
     assert track.await_args_list[0] == track.await_args_list[1]
     state = main.db.get_study_delivery(key)
     track.assert_awaited_with({"ok": True, "result": {"message_id": 41}}, 123,
-        requires_reply=False, deadline=state["acknowledged_at"] + 7)
+        requires_reply=False, deadline=state["acknowledged_at"] + 3)
 
 
 def test_expired_baseline_survives_restart_and_extended_deadline(tmp_path):

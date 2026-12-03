@@ -59,7 +59,7 @@ def test_today_agenda_waits_until_morning_then_keeps_unchanged_message(store):
     assert state["status"] == "sent" and state["message_ids"] == [701]
 
 
-def test_today_agenda_preserves_first_message_and_replaces_only_refreshes(store):
+def test_today_agenda_replaces_all_pages_and_tracks_midnight_expiry(store):
     config = Settings(_env_file=None, enable_learning_calendar=True, telegram_chat_id=123)
     calendar, bot = AsyncMock(), AsyncMock()
     calendar.agenda.return_value = [event()]
@@ -75,14 +75,16 @@ def test_today_agenda_preserves_first_message_and_replaces_only_refreshes(store)
     result = asyncio.run(send_today_agenda(store, calendar, bot, config, MORNING + timedelta(minutes=5)))
 
     assert result == {"sent": 1, "changed": True, "for_date": "2026-10-20"}
-    bot.request.assert_not_awaited()
+    bot.request.assert_awaited_once_with("deleteMessage", {"chat_id": 123, "message_id": 701})
     assert bot.send_message.await_args.kwargs["requires_response"]
+    assert bot.track_delivery.await_args.kwargs["deadline"] == (
+        MORNING.replace(hour=0, minute=0) + timedelta(days=1)).timestamp()
     assert "Updated graphs session" in bot.send_message.await_args.args[1]
     calendar.agenda.return_value = [event("Latest graphs session")]
     asyncio.run(send_today_agenda(store, calendar, bot, config, MORNING + timedelta(minutes=10)))
-    bot.request.assert_awaited_once_with("deleteMessage", {"chat_id": 123, "message_id": 702})
+    assert [call.args[1]["message_id"] for call in bot.request.await_args_list] == [701, 702]
     state = store.get_task_action_state("morning:agenda:2026-10-20")
-    assert state["message_ids"] == [703] and state["protected_message_ids"] == [701]
+    assert state["message_ids"] == [703] and state["expiry_managed"]
 
 
 def test_empty_day_and_uncertain_send_do_not_duplicate(store):
@@ -346,3 +348,18 @@ def test_window_agenda_untagged_events_keep_spacing_and_continuations():
     assert all(part.startswith("<b>10/20 12:00–10/20 19:00</b>") for part in parts)
     assert all("17:00–18:30\n&lt;Graphs&gt;" in part and "minutes" not in part for part in parts)
     assert all(len(part) < 4096 for part in parts)
+
+def test_legacy_agenda_duplicate_pages_are_expired_once(store):
+    from chronos.evening_agenda import expire_legacy_agenda
+    config = Settings(_env_file=None, enable_learning_calendar=True, telegram_chat_id=123)
+    bot = AsyncMock()
+    key = "morning:agenda:2026-10-19"
+    store.mutate_task_action_state(key, lambda _: {
+        "status": "sent", "protected_message_ids": [701], "message_ids": [702],
+        "old_message_ids": [701],
+    })
+    now = MORNING.replace(hour=0, minute=0)
+    asyncio.run(expire_legacy_agenda(store, bot, config, now))
+    asyncio.run(expire_legacy_agenda(store, bot, config, now))
+    assert sorted(call.args[0]["result"]["message_id"] for call in bot.track_delivery.await_args_list) == [701, 702]
+    assert all(call.kwargs["deadline"] == now.timestamp() for call in bot.track_delivery.await_args_list)

@@ -598,6 +598,8 @@ async def run_reminder_tick():
 @drain_messages(lambda: telegram)
 @tracked_job(lambda: db)
 async def run_deadline_reminders():
+    from .evening_agenda import expire_legacy_agenda
+    await expire_legacy_agenda(db, telegram, settings, datetime.now(settings.tz))
     await reminders.tick(db, telegram, settings)
     error = None
     try:
