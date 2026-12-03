@@ -1672,6 +1672,14 @@ async def prepare_message(text: str, *, update_id: int | None = None, chat_id: i
         parsed = task_review.defer_inferred_course_tags(parsed, normalized)
         return prepare_created_tasks(parsed, chat_id=chat_id)
     normalized = re.sub(r"^(/[A-Za-z_]+)@[A-Za-z0-9_]+(?=\s|$)", r"\1", normalized)
+    if normalized.casefold() == "/replan_unreported":
+        if chat_id is None or chat_id != settings.telegram_chat_id or update_id is None:
+            return lambda: "請在已連接的 Telegram 私人對話使用 /replan_unreported。"
+        if not settings.enable_learning_calendar:
+            return lambda: "尚未啟用行事曆排程。"
+        from .feedback_timeout import replan_unreported
+        result = await replan_unreported(learning_calendar(), datetime.now(settings.tz), update_id=update_id)
+        return lambda: result
     from . import study_reset, reset_conversation
     if reset_conversation.removed_command(normalized):
         return lambda: reset_conversation.REMOVED
