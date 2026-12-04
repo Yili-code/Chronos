@@ -38,10 +38,11 @@ def test_edit_rejects_silently_omitted_content_operation(monkeypatch):
                   ("title", "due_at", "project", "due_date", "scheduled", "event", "uncertain")}
     def handler(request):
         payload = json.loads(request.content)
+        assert "natural Traditional Chinese as used in Taiwan" in payload["systemInstruction"]["parts"][0]["text"]
         assert "content" in payload["generationConfig"]["responseJsonSchema"]["required"]
         return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": json.dumps(operations)}]}}]})
     mock_provider(monkeypatch, handler)
-    with pytest.raises(AIError, match="invalid response"):
+    with pytest.raises(AIError, match="沒能讀懂 AI 回傳的內容"):
         asyncio.run(ExternalAI(config()).edit({"title": "Report", "due_at": None, "project": None},
                                                "內容改成剩下兩頁"))
 
@@ -193,7 +194,7 @@ def test_external_classday_parse_rejects_incomplete_output(monkeypatch):
         "candidates": [{"content": {"parts": [{"text": json.dumps({
             "day": "2026-10-07", "course_key": "software-engineering",
         })}]}}]}))
-    with pytest.raises(AIError, match="No class-day decision was saved"):
+    with pytest.raises(AIError, match="這次沒有儲存上課安排"):
         asyncio.run(ExternalAI(config()).parse_classday("明天軟體工程不上課"))
 
 
@@ -205,25 +206,25 @@ def test_external_classday_parse_rejects_incomplete_output(monkeypatch):
 def test_invalid_output(monkeypatch, content):
     mock_provider(monkeypatch, lambda request: httpx.Response(200, json={
         "candidates": [{"content": {"parts": [{"text": content}]}}]}))
-    with pytest.raises(AIError, match="invalid response"):
+    with pytest.raises(AIError, match="沒能讀懂 AI 回傳的內容"):
         asyncio.run(ExternalAI(config()).parse("新增工作"))
 
 
 def test_missing_configuration():
     settings = config()
     settings.gemini_api_key = ""
-    with pytest.raises(AIError, match="not configured"):
+    with pytest.raises(AIError, match="還沒設定好"):
         asyncio.run(ExternalAI(settings).parse("新增工作"))
 
 
 @pytest.mark.parametrize(("status", "message", "attempts"), [
-    (400, "rejected", 1),
-    (401, "configuration error", 1),
-    (403, "configuration error", 1),
-    (404, "model is unavailable", 1),
-    (429, "temporarily unavailable", 1),
-    (500, "temporarily unavailable", 3),
-    (503, "temporarily unavailable", 3),
+    (400, "沒能處理這個請求", 1),
+    (401, "設定有問題", 1),
+    (403, "設定有問題", 1),
+    (404, "AI 模型無法使用", 1),
+    (429, "暫時連不上", 1),
+    (500, "暫時連不上", 3),
+    (503, "暫時連不上", 3),
 ])
 def test_provider_error_is_classified_and_safe(monkeypatch, status, message, attempts):
     calls = 0
@@ -261,7 +262,7 @@ def test_timeout(monkeypatch):
         raise httpx.ReadTimeout("timeout", request=request)
     skip_retry_wait(monkeypatch)
     mock_provider(monkeypatch, handler)
-    with pytest.raises(AIError, match="temporarily unavailable"):
+    with pytest.raises(AIError, match="暫時連不上"):
         asyncio.run(ExternalAI(config()).parse("新增工作"))
     assert calls == 3
 
@@ -274,7 +275,7 @@ def test_transport_error_is_retried(monkeypatch):
         raise httpx.ConnectError("test-secret", request=request)
     skip_retry_wait(monkeypatch)
     mock_provider(monkeypatch, handler)
-    with pytest.raises(AIError, match="temporarily unavailable") as error:
+    with pytest.raises(AIError, match="暫時連不上") as error:
         asyncio.run(ExternalAI(config()).parse("新增工作"))
     assert calls == 3
     assert "test-secret" not in str(error.value)

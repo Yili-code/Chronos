@@ -24,24 +24,24 @@ def conversational_reply(text: str) -> str | None:
     normalized = re.sub(r"\s+", " ", normalized)
     if normalized in {"thanks", "thank you", "thanks a lot", "thank you very much",
                       "謝謝", "谢谢", "多謝", "感謝", "謝啦", "辛苦了"}:
-        return "You’re welcome, Sir."
+        return "不客氣"
     if normalized in {"hi", "hello", "hey", "你好", "嗨", "哈囉", "哈啰"}:
-        return "Hello, Sir. What would you like to take care of?"
+        return "嗨，有什麼要一起處理的嗎？"
     if normalized in {"good morning", "早安", "早上好"}:
-        return "Good morning, Sir. What would you like to take care of?"
+        return "早安，今天想先處理什麼？"
     if normalized in {"good evening", "晚上好"}:
-        return "Good evening, Sir. What would you like to take care of?"
+        return "晚上好，有什麼需要幫忙的嗎？"
     if normalized in {"good night", "晚安"}:
-        return "Good night, Sir."
+        return "晚安"
     if normalized in {"who are you", "what are you", "are you human", "are you a bot",
                       "are you ai", "are you an ai", "你是誰", "你是谁", "你是真人嗎",
                       "你是人嗎", "你是機器人嗎", "你是ai嗎", "你是 ai 嗎"}:
-        return "I’m Chronos, your AI assistant for tasks, reminders and calendar planning."
+        return "我是 Chronos，可以幫你管理待辦、設定提醒和安排時間"
     if normalized in {"what can you do", "how can you help", "你能做什麼", "你可以做什麼"}:
-        return ("I can help with tasks, reminders and calendar planning. "
-                "Tell me what you need, or use /info to see the available options.")
+        return ("可以找我整理待辦、設提醒或安排時間，"
+                "直接告訴我就好，也可以用 /info 看怎麼用")
     if is_no_change_reply(text):
         if re.search(r"記錄|记录|更新|不變|不变|record|update|unchanged", normalized):
-            return "Understood, Sir. I’ll leave everything as it is."
-        return "Understood, Sir."
+            return "好，維持原樣"
+        return "收到"
     return None

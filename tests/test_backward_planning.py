@@ -87,14 +87,14 @@ def test_actual_ai_transport_uses_structured_output(monkeypatch):
 
 
 def test_actual_ai_transport_handles_missing_key_and_invalid_steps(monkeypatch):
-    with pytest.raises(AIError, match='not configured'):
+    with pytest.raises(AIError, match='還沒設定好'):
         asyncio.run(ExternalAI(Settings(_env_file=None)).backward_plan('Report', None, NOW, []))
     def handler(request):
         body = output().model_dump()
         body['steps'][0]['minutes'] = -1
         return httpx.Response(200, json={'candidates': [{'content': {'parts': [{'text': json.dumps(body)}]}}]})
     mock_provider(monkeypatch, handler)
-    with pytest.raises(AIError, match='invalid response'):
+    with pytest.raises(AIError, match='沒能讀懂 AI 回傳的內容'):
         asyncio.run(ExternalAI(config()).backward_plan('Report', None, NOW, []))
 
 
@@ -398,7 +398,7 @@ def test_webhook_usage_progress_and_retired_placeholder_never_plan(system, monke
     if text in {'/backward', '/backward@ChronosBot'}:
         assert reply == 'Use /info backward for planning instructions.'
     elif text.startswith('/command'):
-        assert 'could not recognise that request' in reply
+        assert '沒看懂這個指令' in reply
     else:
         assert 'No matching plan' in reply
 

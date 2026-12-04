@@ -46,7 +46,7 @@ def test_duration_and_no_task(store,kind,minutes,expected):
     assert datetime.fromisoformat(item['end'])-datetime.fromisoformat(item['start'])==timedelta(minutes=expected)
     assert item['status']=='active'
     assert store.list_open_tasks()==[]
-    assert 'Your reminder is set, Sir.' in reply['messages'][0]['text']
+    assert '幫你設好提醒了' in reply['messages'][0]['text']
 
 
 def test_notification_only_wording_preserves_reminder_without_creating_todo(store):
@@ -69,10 +69,10 @@ def test_overlap_requires_confirmation_and_duplicate_is_safe(store):
     reply,item=create(store,True)
     assert item['status']=='pending'
     assert 'Calendar' in reply['messages'][0]['text']
-    assert 'no longer' in reminders.confirm(store,item['token'],'allow',999,NOW)
+    assert '不能再操作' in reminders.confirm(store,item['token'],'allow',999,NOW)
     telegram=bot()
     assert asyncio.run(reminders.tick(store,telegram,CFG,NOW+timedelta(hours=1)))=={'sent':0}
-    assert 'added' in reminders.confirm(store,item['token'],'allow',123,NOW)
+    assert '加好了' in reminders.confirm(store,item['token'],'allow',123,NOW)
     assert asyncio.run(reminders.tick(store,telegram,CFG,NOW+timedelta(hours=1)))=={'sent':1}
     assert asyncio.run(reminders.tick(store,telegram,CFG,NOW+timedelta(hours=1)))=={'sent':0}
     telegram.send_message.assert_awaited_once()
@@ -82,8 +82,8 @@ def test_reminder_overlap_cancel_and_expiry(store):
     _,first=create(store)
     _,second=create(store,uid=11)
     assert second['status']=='pending'
-    assert 'expired' in reminders.confirm(store,second['token'],'allow',123,NOW+timedelta(minutes=31))
-    assert 'cancelled' in reminders.cancel(store,first['token'],123)
+    assert '過期' in reminders.confirm(store,second['token'],'allow',123,NOW+timedelta(minutes=31))
+    assert '取消' in reminders.cancel(store,first['token'],123)
     assert asyncio.run(reminders.tick(store,bot(),CFG,NOW+timedelta(hours=2)))=={'sent':0}
 
 
@@ -109,7 +109,7 @@ def test_list_hides_expired_previews_without_writing(store, elapsed):
     assert store.get_task_action_state(reminders.KEY) == before
     ai.parse_reminder.assert_not_awaited()
     calendar.verify_owner.assert_not_awaited()
-    assert 'expired' in reminders.confirm(store, pending['token'], 'allow', 123,
+    assert '過期' in reminders.confirm(store, pending['token'], 'allow', 123,
         NOW + timedelta(minutes=elapsed))
 
 

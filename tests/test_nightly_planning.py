@@ -93,7 +93,7 @@ def test_active_approval_is_preserved_then_nightly_queue_advances_after_accept(s
     proposal = planner.get(next_task['id'])
     assert proposal['status'] == 'proposed'
     response = asyncio.run(planner.callback('approve', next_task['id'], proposal['token'], proposal['message_id']))
-    assert 'scheduled' in response.lower()
+    assert '幫你排好了' in response
     assert calendar.insert.await_count == 1
 
 

@@ -283,7 +283,7 @@ def test_only_one_proposal_is_shown_until_approval_succeeds(setup):
     assert "Calendar write waits for your approval" not in bot.send_message.await_args_list[0].args[1]
     # Frozen scheduling now is in the future relative to booking's wall clock when needed.
     reply = asyncio.run(planner.callback("approve", task["id"], first["token"], 50))
-    assert "scheduled" in reply
+    assert "幫你排好了" in reply
     asyncio.run(planner.callback("approve", task["id"], first["token"], 50))
     assert calendar.insert.await_count == 1
     assert calendar.insert.await_args.args[0]['colorId'] == '10'
@@ -310,7 +310,7 @@ def test_initial_deadline_plan_can_preview_moving_an_owner_activity(setup):
     assert state["calendar_moves"][0]["title"] == "Personal reading"
     text, _ = planner.proposal_content(planner.db.get_task(task["id"]), state)
     assert "estimate" not in text.lower()
-    assert "Schedule changes requiring approval" in text
+    assert "需要你確認的調整" in text
     calendar.move_event.assert_not_awaited()
 
 
@@ -339,10 +339,10 @@ def test_deadline_plan_button_prepares_and_displays_proposal(system, monkeypatch
 
     assert response.status_code == 200
     assert "is next" in bot.send_message.await_args_list[-2].args[1]
-    assert "<b>Your proposed work session, Sir.</b>" in bot.send_message.await_args_list[-1].args[1]
+    assert "這個時段你方便嗎？" in bot.send_message.await_args_list[-1].args[1]
     buttons = bot.send_message.await_args_list[-1].kwargs["reply_markup"]["inline_keyboard"]
     assert [button["text"] for row in buttons for button in row] == [
-        "Confirm schedule", "Adjust plan", "Defer"]
+        "確認安排", "調整安排", "先暫緩"]
     calendar.insert.assert_not_awaited()
 
 
@@ -427,7 +427,7 @@ def test_no_slot_and_calendar_error_do_not_silently_book(setup):
     calendar.busy.return_value = [(NOW, NOW + timedelta(days=7))]
     asyncio.run(planner.tick(NOW))
     assert planner.get(task["id"])["status"] == "no_slot"
-    assert "I could not find a suitable work session, Sir." in bot.send_message.await_args.args[1]
+    assert "我沒找到合適的時段" in bot.send_message.await_args.args[1]
     calendar.insert.assert_not_awaited()
 
 
@@ -571,14 +571,14 @@ def test_edit_replaces_card_and_requires_fresh_approval(setup):
     old = planner.get(task["id"])
     text, buttons = planner.proposal_content(task, old)
     assert "10/19 (Mon)" in text
-    assert [b["text"] for b in buttons] == ["Confirm schedule", "Adjust plan", "Defer"]
+    assert [b["text"] for b in buttons] == ["確認安排", "調整安排", "先暫緩"]
     prompt = asyncio.run(planner.callback("edit", task["id"], old["token"], 50))
     rows = prompt["messages"][0]["reply_markup"]["inline_keyboard"]
     assert sum(not row[0]["callback_data"].startswith("learn:day") for row in rows) == 8
     prompt = asyncio.run(planner.callback("manual", task["id"], old["token"], 50))
     assert prompt["messages"][0]["reply_markup"]["force_reply"]
     assert "no longer available" in asyncio.run(planner.callback("approve", task["id"], old["token"], 50))
-    assert "Updated" in asyncio.run(planner.revise(task["id"], old["token"], "10/20 18:00 60", NOW))
+    assert "時段更新了" in asyncio.run(planner.revise(task["id"], old["token"], "10/20 18:00 60", NOW))
     revised = planner.get(task["id"])
     assert revised["token"] != old["token"]
     assert revised["minutes"] == 60
@@ -588,7 +588,7 @@ def test_edit_replaces_card_and_requires_fresh_approval(setup):
     recovered = asyncio.run(planner.callback("approve", task["id"], old["token"], 50))
     assert recovered["messages"][0]["learning_proposal"]["token"] == revised["token"]
     calendar.insert.assert_not_awaited()
-    assert "scheduled" in asyncio.run(planner.callback("approve", task["id"], revised["token"], 50))
+    assert "幫你排好了" in asyncio.run(planner.callback("approve", task["id"], revised["token"], 50))
     assert calendar.insert.await_count == 1
 
 
@@ -661,7 +661,7 @@ def test_edit_options_generate_new_safe_proposal_without_booking(setup, option, 
     asyncio.run(planner.tick(NOW))
     old = planner.get(task["id"])
     asyncio.run(planner.callback("edit", task["id"], old["token"], 50))
-    assert "Updated" in asyncio.run(planner.callback(option, task["id"], old["token"], 50))
+    assert "時段更新了" in asyncio.run(planner.callback(option, task["id"], old["token"], 50))
     state = planner.get(task["id"])
     assert state["minutes"] == minutes
     assert state["token"] != old["token"]
@@ -730,7 +730,7 @@ def test_stale_edit_recovers_latest_menu_without_applying_an_old_choice(setup):
     # A choice from an old menu only refreshes the view.
     assert "learning_menu" in asyncio.run(planner.callback("lots", task["id"], "0" * 32, 999))["messages"][0]
     assert planner.get(task["id"])["minutes"] == 90
-    assert "Updated" in asyncio.run(planner.callback("more", task["id"], state["token"], 60))
+    assert "時段更新了" in asyncio.run(planner.callback("more", task["id"], state["token"], 60))
     assert planner.get(task["id"])["minutes"] == 120
     calendar.insert.assert_not_awaited()
 
@@ -779,7 +779,7 @@ def test_legacy_proposals_become_queued_and_keep_their_chosen_duration(setup, op
         cursor += timedelta(minutes=duration)
     asyncio.run(planner.callback("edit", task["id"], original["token"], 50))
     reply = asyncio.run(planner.callback(option, task["id"], original["token"], 50))
-    assert "Updated" in reply
+    assert "時段更新了" in reply
     revised = planner.get(task["id"])
     assert revised["minutes"] == (180 if option == "lots" else 90)
     displaced = [(other, old) for other, old in others if planner.get(other["id"])["status"] == "queued"]
@@ -829,7 +829,7 @@ def test_edit_repeated_ticks_and_direct_planning_cannot_advance_the_queue(setup)
     asyncio.run(planner.propose(other, NOW, []))
     assert planner.get(other["id"]) is None
     assert bot.send_message.await_count == 1
-    assert "Updated" in asyncio.run(planner.revise(task["id"], state["token"], "10/20 18:00 120", NOW + timedelta(minutes=5)))
+    assert "時段更新了" in asyncio.run(planner.revise(task["id"], state["token"], "10/20 18:00 120", NOW + timedelta(minutes=5)))
     asyncio.run(planner.tick(NOW + timedelta(minutes=5)))
     assert bot.send_message.await_count == 2
     assert planner.get(other["id"]) is None
@@ -908,7 +908,7 @@ def test_weekday_period_respects_duration_conflicts_and_stays_editable(setup):
     reply = asyncio.run(planner.revise(task["id"], state["token"], "星期二早上", NOW))
     assert "No continuous 180-minute slot" in reply
     assert planner.get(task["id"])["status"] == "editing"
-    assert "Updated" in asyncio.run(planner.revise(task["id"], state["token"], "星期二早上 90", NOW))
+    assert "時段更新了" in asyncio.run(planner.revise(task["id"], state["token"], "星期二早上 90", NOW))
     assert planner.get(task["id"])["start"] == "2026-10-20T09:00:00+08:00"
     calendar.insert.assert_not_awaited()
 
@@ -982,7 +982,7 @@ def test_postpone_keeps_task_open_and_advances_without_calendar_write(setup, fro
     live = service.get_open_by_id(task["id"])
     assert live["due_at"] == task["due_at"]
     assert live["planning_status"] == "postponed"
-    assert "Waiting for external conditions" in format_tasks(service.list_open(), planner.settings.tz)
+    assert "等外部條件就緒" in format_tasks(service.list_open(), planner.settings.tz)
     asyncio.run(planner.tick(NOW))
     assert planner.get(other["id"])["status"] == "proposed"
     asyncio.run(planner.tick(NOW + timedelta(days=1)))
@@ -1053,14 +1053,14 @@ def test_course_scope_manual_duration_survives_resumption(setup):
     planner.db.edit_task(task["id"], "Check course scope", NOW + timedelta(days=3), "graphs", {})
     asyncio.run(planner.tick(NOW))
     state = planner.get(task["id"])
-    assert "Updated" in asyncio.run(planner.revise(task["id"], state["token"], "10/20 18:00 20", NOW))
+    assert "時段更新了" in asyncio.run(planner.revise(task["id"], state["token"], "10/20 18:00 20", NOW))
     revised = planner.get(task["id"])
     planner.update(task["id"], lambda old: {**old, "status": "queued"})
     asyncio.run(planner.tick(NOW))
     assert planner.get(task["id"])["minutes"] == 20
     assert planner.get(task["id"])["duration_source"] == "owner"
     state = planner.get(task["id"])
-    assert "Updated" in asyncio.run(planner.revise(task["id"], state["token"], "10/20 17:00 10", NOW))
+    assert "時段更新了" in asyncio.run(planner.revise(task["id"], state["token"], "10/20 17:00 10", NOW))
     assert planner.get(task["id"])["minutes"] == 10
 
 
@@ -1226,7 +1226,7 @@ def test_natural_schedule_edit_preserves_remaining_work_and_progress(setup, timi
         timing=timing, start='2026-10-20T09:00:00+08:00' if timing=='exact' else None,
         progress_note='已完成部分')
     reply = asyncio.run(planner.revise(task['id'], state['token'], '待會花一小時應該就可以看得完（已完成部分）', NOW))
-    assert 'Updated' in reply
+    assert '時段更新了' in reply
     revised = planner.get(task['id'])
     assert revised['minutes'] == 60 and revised['duration_source'] == 'owner'
     assert revised['progress_note'] == '已完成部分'
@@ -1262,7 +1262,7 @@ def test_completion_in_edit_finishes_without_booking_or_invented_actuals(setup, 
     asyncio.run(planner.tick(NOW))
     state=planner.get(task['id'])
     reply=asyncio.run(planner.revise(task['id'],state['token'],text,NOW))
-    assert 'Completed' in reply
+    assert '標成完成了' in reply
     assert planner.get(task['id'])['status']=='finished'
     assert planner.get(task['id'])['feedback']['actual_minutes'] is None
     assert planner.db.list_open_tasks()==[]
@@ -1297,7 +1297,7 @@ def test_late_edit_requires_confirmation_then_fresh_approval(setup):
     assert pending['token']==state['token'] and pending['status']=='editing'
     assert pending['start']==state['start']
     reply=asyncio.run(planner.revise(task['id'],state['token'],'Yes',NOW))
-    assert 'Updated' in reply
+    assert '時段更新了' in reply
     updated=planner.get(task['id'])
     assert updated['start']=='2026-10-20T20:00:00+08:00'
     assert updated['late_window']=={'start':updated['start'],'end':updated['end']}
@@ -1339,7 +1339,7 @@ def test_confirmed_late_proposal_still_needs_allow_to_book(setup):
     asyncio.run(planner.tick(NOW));confirmed=planner.get(task['id'])
     calendar.insert.assert_not_awaited()
     reply=asyncio.run(planner.callback('approve',task['id'],confirmed['token'],confirmed['message_id']))
-    assert 'scheduled' in reply
+    assert '幫你排好了' in reply
     assert planner.get(task['id'])['status']=='scheduled'
     calendar.insert.assert_awaited_once()
 
@@ -1381,7 +1381,7 @@ def test_earlier_revises_without_calendar_write(setup):
         'end': (NOW + timedelta(days=2, minutes=90)).isoformat()})
     state = planner.get(task['id'])
     reply = asyncio.run(planner.callback('earlier', task['id'], state['token'], 50))
-    assert 'Updated' in reply
+    assert '時段更新了' in reply
     assert planner.get(task['id'])['start'] < state['start']
     calendar.insert.assert_not_awaited()
 
@@ -1426,12 +1426,12 @@ def test_earlier_personal_moves_are_previewed_then_applied(setup):
         'end': now.replace(hour=19, minute=30).isoformat(), 'message_id': 50}
     planner.update(task['id'], lambda old: state)
     reply = asyncio.run(planner.suggest_revision(task, state, 'earlier', now))
-    assert 'Updated' in reply
+    assert '時段更新了' in reply
     revised = planner.get(task['id'])
     assert revised['start'] == now.replace(hour=13, minute=0).isoformat()
     assert revised['calendar_moves'][0]['event_id'] == 'personal'
     text, _ = planner.proposal_content(task, revised)
-    assert 'Schedule changes requiring approval' in text and 'Personal reading' in text
+    assert '需要你確認的調整' in text and 'Personal reading' in text
     calendar.move_event.assert_not_awaited()
     asyncio.run(apply(planner, task, revised, now))
     assert data['personal']['start']['dateTime'] == now.replace(hour=18, minute=0).isoformat()
@@ -1570,9 +1570,9 @@ def test_earlier_is_available_from_existing_edit_cards(setup):
         'end': (NOW + timedelta(days=2, minutes=90)).isoformat()})
     state = planner.get(task['id'])
     menu = planner.edit_menu(task['id'], state)
-    assert any(row[0]['text'] == 'Earlier' for row in menu['messages'][0]['reply_markup']['inline_keyboard'])
+    assert any(row[0]['text'] == '提早' for row in menu['messages'][0]['reply_markup']['inline_keyboard'])
     reply = asyncio.run(planner.callback('earlier', task['id'], state['token'], 60))
-    assert 'Updated' in reply
+    assert '時段更新了' in reply
     calendar.insert.assert_not_awaited()
 
 
@@ -1740,7 +1740,7 @@ def test_direct_proposal_adjustments_require_fresh_approval(setup, action):
     old = planner.get(task["id"])
     reply = asyncio.run(planner.callback(action, task["id"], old["token"], 50))
     current = planner.get(task["id"])
-    assert reply.startswith("Updated")
+    assert reply.startswith("時段更新了")
     assert current["token"] != old["token"]
     if action == "later":
         assert datetime.fromisoformat(current["start"]) > datetime.fromisoformat(old["start"])
@@ -1923,8 +1923,8 @@ def test_compact_plan_overview_and_pagination_are_read_only(setup):
         planner.update(record['id'], lambda old, status=status: {'status': status})
     before = [planner.get(record['id']) for record in records]
     summary = view(planner)
-    assert '5 to arrange · 1 deferred · 1 scheduled' in summary['text']
-    assert '3 awaiting your response' in summary['text']
+    assert '5 項待安排、1 項暫緩、1 項已安排' in summary['text']
+    assert '有 3 項等你回覆或確認' in summary['text']
     assert 'Commands' not in summary['text'] and '/planedit' not in summary['text']
     choices = [b for row in summary['reply_markup']['inline_keyboard'] for b in row
                if b['callback_data'].startswith('task:plan:')]
@@ -1935,8 +1935,8 @@ def test_compact_plan_overview_and_pagination_are_read_only(setup):
     assert first['text'].count('<b>') == 7
     assert last['text'].count('<b>') == 5
     assert 'Work &lt;' in first['text']
-    assert 'Awaiting approval' in last['text']
-    assert 'Scheduled' in view(planner, 'scheduled')['text']
+    assert '等你確認' in last['text']
+    assert '已安排的任務' in view(planner, 'scheduled')['text']
     assert [planner.get(record['id']) for record in records] == before
     calendar.insert.assert_not_awaited()
     bot.send_message.assert_not_awaited()
@@ -1954,7 +1954,7 @@ def test_plan_navigation_uses_saved_receipts_without_generation(system, monkeypa
                'chat': {'id': 123}, 'text': '/plan'}}
     assert client.post('/telegram/webhook', headers=headers, json=payload).status_code == 200
     assert bot.send_message.await_count == 1
-    assert 'to arrange' in bot.send_message.await_args.args[1]
+    assert '待安排' in bot.send_message.await_args.args[1]
     navigation = {'update_id': 998992, 'callback_query': {'id': 'overview',
                   'data': 'planview:all:0', 'from': {'id': 123},
                   'message': {'message_id': 71, 'chat': {'id': 123}}}}
@@ -2160,7 +2160,7 @@ def test_question_feedback_webhook_preserves_duration_and_deduplicates(system, s
 
 @pytest.mark.parametrize('setup', ['sqlite', 'firestore'], indirect=True)
 @pytest.mark.parametrize(('reply_id', 'text', 'expected'), [
-    (50, '我已經完成這個任務了', 'Completed'),
+    (50, '我已經完成這個任務了', '標成完成了'),
     (50, '我已完成部分', '請用卡片按鈕'),
     (49, '我已經完成這個任務了', '這張卡片目前無法辨識'),
 ])
@@ -2186,7 +2186,7 @@ def test_no_slot_card_reply_uses_exact_task_binding(system, setup, monkeypatch, 
         assert client.post('/telegram/webhook', json=payload, headers=headers).status_code == 200
     assert bot.send_message.await_count == 1
     assert expected in bot.send_message.await_args.args[1]
-    if expected == 'Completed':
+    if expected == '標成完成了':
         state = planner.get(task['id'])
         assert state['status'] == 'finished'
         assert state['feedback']['actual_minutes'] is None

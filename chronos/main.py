@@ -23,6 +23,7 @@ from .ai import AIError, ExternalAI
 from .ai_usage import AIUsageRecorder, format_ai_usage
 from .settings import settings
 from .tasks import (
+    TASK_TIMING_LABELS,
     TaskService,
     format_task_block,
     format_tasks,
@@ -92,11 +93,11 @@ HELP_BACK_KEYBOARD = {
     "inline_keyboard": [[{"text": "返回", "callback_data": "help:index"}]]
 }
 
-CLEAR_CONFIRM_TEXT = "Delete every task? This cannot be undone."
+CLEAR_CONFIRM_TEXT = "要刪掉所有任務嗎？刪掉後就不能復原"
 CLEAR_KEYBOARD = {
     "inline_keyboard": [
-        [{"text": "Delete all tasks", "callback_data": "clear:confirm"}],
-        [{"text": "Cancel", "callback_data": "clear:cancel"}],
+        [{"text": "刪除所有任務", "callback_data": "clear:confirm"}],
+        [{"text": "取消", "callback_data": "clear:cancel"}],
     ]
 }
 
@@ -159,31 +160,30 @@ def format_update_summary(
     aliases = dict(aliases or {})
     if tag_alias:
         aliases[tag_alias[0]] = tag_alias[1]
-    lines = [f"<b>Updated · Task {position}</b>"]
+    lines = [f"<b>更新了第 {position} 項任務</b>"]
     changes: list[tuple[str, str, str]] = []
     if before["title"] != after["title"]:
-        changes.append(("Title", before["title"], after["title"]))
+        changes.append(("標題", before["title"], after["title"]))
     old_times = dict(timing_details(before, settings.tz))
     new_times = dict(timing_details(after, settings.tz))
     for label in dict.fromkeys([*old_times, *new_times]):
         if old_times.get(label) != new_times.get(label):
-            changes.append((label, old_times.get(label, "None"), new_times.get(label, "None")))
+            changes.append((TASK_TIMING_LABELS[label], old_times.get(label, "未設定"), new_times.get(label, "未設定")))
     if before.get("project") != after.get("project"):
         old_tag = _display_tag(before.get("project"), aliases)
         new_tag = _display_tag(after.get("project"), aliases)
-        changes.append(("Tag", old_tag, new_tag))
+        changes.append(("標籤", old_tag, new_tag))
     for label, old, new in changes:
-        lines.extend(["", f"<b>{label}</b>", f"<b>Before</b> {escape(old)}", f"<b>After</b> {escape(new)}"])
+        lines.extend(["", f"<b>{label}</b>", f"<b>原本</b> {escape(old)}", f"<b>改成</b> {escape(new)}"])
     if tag_alias:
         project, alias = tag_alias
         lines.extend([
             "",
-            "<b>Tag display preference</b>",
-            f"{escape(project)} is now shown as #{escape(alias)}.",
+            "<b>標籤顯示名稱</b>",
+            f"{escape(project)} 現在顯示為 #{escape(alias)}",
         ])
     if not changes and not tag_alias:
-        lines[0] = f"<b>No changes · Task {position}</b>"
-        lines.extend(["", "No field values changed."])
+        lines[0] = f"<b>第 {position} 項任務沒有變更</b>"
     return "\n".join(lines)
 
 
@@ -192,16 +192,15 @@ def _display_due(value: str | None) -> str:
 
 
 def _display_tag(value: str | None, aliases: dict[str, str]) -> str:
-    return f"#{project_display_name(value, aliases)}" if value else "None"
+    return f"#{project_display_name(value, aliases)}" if value else "未設定"
 
 
 def clear_tasks_reply() -> str:
     deleted = tasks.clear()
-    noun = "task" if deleted == 1 else "tasks"
     # The clear operation runs inside the same Firestore transaction as the
     # update receipt. Firestore forbids reads after the first write, and the
     # post-clear state is already known without another query.
-    return f"Deleted {deleted} {noun}.\n\nNo open tasks, Sir. A welcome state of affairs."
+    return f"已刪除 {deleted} 項任務，現在沒有待辦了"
 
 
 @drain_messages(lambda: telegram)
@@ -1535,7 +1534,7 @@ async def telegram_webhook(request: Request, x_telegram_bot_api_secret_token: st
 
 def _legacy_parse_mode(reply: str) -> str | None:
     return "HTML" if (
-        reply == HELP_TEXT or "<b>Tasks</b>" in reply or reply.startswith(("Completed:", "Completed "))
+        reply == HELP_TEXT or "<b>Tasks</b>" in reply or reply.startswith(("Completed:", "Completed ", "完成了「"))
         or reply.startswith("<b>")
     ) else None
 
@@ -1580,7 +1579,7 @@ async def prepare_pending_edit(data: str) -> Callable[[], str | dict]:
             reason = escape(str(error))
             return lambda reason=reason: message_bundle({
                 "text": (
-                    f"<b>Update failed · Task {current_position}</b>\n"
+                    f"<b>第 {current_position} 項任務剛剛沒能更新</b>\n"
                     f"{reason}\nTask {current_position} is unchanged. "
                     "The command remains saved; use the button below when you are ready to retry."
                 ),
@@ -1645,7 +1644,7 @@ def prepare_undo(token=None):
             else:
                 aliases[key] = alias
         return message_bundle(
-            task_card(restored, "<b>Edit undone</b>\n" + "\n".join(format_task_block(restored, settings.tz, project_aliases=aliases))),
+            task_card(restored, "已恢復修改前的內容\n" + "\n".join(format_task_block(restored, settings.tz, project_aliases=aliases))),
             {"text": format_updated_tasks(before, restored, aliases=aliases), "parse_mode": "HTML"},
         )
     return undo
@@ -1725,16 +1724,16 @@ async def prepare_message(text: str, *, update_id: int | None = None, chat_id: i
         try:
             offer = await free_slot_offer(db, google_calendar, settings)
         except CalendarError:
-            return lambda: "Calendar availability is unavailable right now. Please try /free again shortly."
+            return lambda: "現在查不到行事曆的空檔，晚點可以再試 /free"
         return lambda: message_bundle(offer)
     if re.fullmatch(r"/(?:today|tomorrow)(?:@[A-Za-z0-9_]+)?", normalized, re.IGNORECASE):
         command = normalized.split("@")[0].lower()
-        label = "Today" if command == "/today" else "Tomorrow"
+        label = "今天" if command == "/today" else "明天"
         try:
             from .evening_agenda import agenda_messages
             messages = await agenda_messages(google_calendar, settings, day_offset=0 if command == "/today" else 1, db=db)
         except CalendarError:
-            return lambda: f"{label}'s agenda is unavailable right now. Please try {command} again shortly."
+            return lambda: f"剛剛沒能讀取{label}的行程，晚點可以再試 {command}"
         return lambda: message_bundle(*messages)
     schedule_question = re.fullmatch(
         r"(?:我)?(?:這|下)?(?:星期|週|周)([一二三四五六日天])(?:的)?(早上|上午|下午|晚上)?(?:有事嗎|有空嗎|有什麼(?:事|安排|行程)|有行程嗎)[？?]?",
@@ -1883,14 +1882,14 @@ async def prepare_message(text: str, *, update_id: int | None = None, chat_id: i
             current_list = lambda: format_tasks(before, settings.tz, project_aliases=aliases)
             invalid = next((position for position in positions if not 1 <= position <= len(before)), None)
             if invalid is not None:
-                return f"Task {invalid} not found.\n\n{current_list()}"
+                return f"找不到第 {invalid} 項任務\n\n{current_list()}"
 
             selected = [before[position - 1] for position in positions]
             task_ids = {task["id"] for task in selected}
             if not tasks.complete_many([task["id"] for task in selected]):
-                return "The task list changed. Run /tasks and try again."
+                return "待辦清單剛更新了，可以用 /tasks 確認編號再試"
             remaining = [task for task in before if task["id"] not in task_ids]
-            summary = "\n".join(f"Completed {escape(task['title'])}" for task in selected)
+            summary = "\n".join(f"完成了「{escape(task['title'])}」" for task in selected)
             return f"{summary}\n\n{format_tasks(remaining, settings.tz, project_aliases=aliases)}"
 
         return complete
@@ -1904,7 +1903,7 @@ async def prepare_message(text: str, *, update_id: int | None = None, chat_id: i
         else:
             current = items[position - 1] if 1 <= position <= len(items) else None
         if current is None:
-            return lambda: f"Task {reference} not found.\n\n{task_list_text()}"
+            return lambda: f"找不到任務 {reference}\n\n{task_list_text()}"
         if reference.startswith("#"):
             position = next(i for i, item in enumerate(items, 1) if item["id"] == current["id"])
         instruction = edited.group(2).strip()
@@ -1933,7 +1932,7 @@ async def prepare_message(text: str, *, update_id: int | None = None, chat_id: i
                         datetime.now(settings.tz),
                     )
                     text = (
-                        f"<b>Update failed · Task {position}</b>\n"
+                        f"<b>第 {position} 項任務剛剛沒能更新</b>\n"
                         f"{reason}\nTask {position} is unchanged. "
                         "The command is saved; use the button below to retry."
                     )
@@ -1985,7 +1984,7 @@ async def prepare_message(text: str, *, update_id: int | None = None, chat_id: i
         except ValueError as error:
             return lambda reply=str(error): reply
     else:
-        return lambda: "I could not recognise that request, Sir. Please use /info for the available options."
+        return lambda: "我沒看懂這個指令，可以用 /info 看有哪些指令"
     return prepare_created_task(parsed, chat_id=chat_id)
 
 

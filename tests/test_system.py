@@ -88,10 +88,10 @@ def test_creation_shows_updated_list_and_retries_only_undelivered_list(system, t
     assert len(service.list_open()) == 4
     assert bot.send_message.await_count == 3
     card, failed_list, retried_list = bot.send_message.await_args_list
-    assert card.args[1].startswith("<b>已加入待辦</b>")
+    assert card.args[1].startswith("幫你加到待辦了")
     assert failed_list.args[1] == retried_list.args[1]
-    assert "<b>Unscheduled</b>" in retried_list.args[1]
-    assert "Check operating system class scope" in retried_list.args[1].split("<b>Unscheduled</b>")[1]
+    assert "<b>還沒安排</b>" in retried_list.args[1]
+    assert "Check operating system class scope" in retried_list.args[1].split("<b>還沒安排</b>")[1]
     assert "Existing task" in retried_list.args[1]
     assert ("New task" if text.startswith("/add") else "Test task") in retried_list.args[1]
     assert "Created during retry" not in retried_list.args[1]
@@ -262,7 +262,7 @@ def test_webhook_auth_and_commands(system):
     assert bot.send_message.await_count == 0
     assert client.post('/telegram/webhook', headers=headers, json={'update_id': 0}).status_code == 200
     assert send('/start').status_code == 200
-    assert 'No open tasks' in bot.send_message.call_args.args[1]
+    assert '現在沒有待辦了' in bot.send_message.call_args.args[1]
     assert send('/info').status_code == 200
     help_text = bot.send_message.call_args.args[1]
     assert help_text == main.HELP_TEXT
@@ -285,7 +285,7 @@ def test_webhook_auth_and_commands(system):
         'parse_mode': 'HTML', 'reply_markup': main.HELP_KEYBOARD,
     }
     assert send('代辦').status_code == 200
-    assert 'No open tasks' in bot.send_message.call_args.args[1]
+    assert '現在沒有待辦了' in bot.send_message.call_args.args[1]
     assert service.list_open() == []
     assert send('新增工作').status_code == 200
     assert '<b>Test task</b>' in bot.send_message.await_args_list[-2].args[1]
@@ -300,30 +300,30 @@ def test_webhook_auth_and_commands(system):
         'Test task', datetime(2026, 9, 20, 10, tzinfo=config.tz)))
     assert send('/edit 1 改到週日').status_code == 200
     assert service.list_open()[0]['due_at'].startswith('2026-09-20T10:00')
-    assert bot.send_message.await_args_list[-2].args[1].startswith('<b>Updated · Task 1</b>')
-    assert bot.send_message.await_args_list[-1].args[1].startswith('<b>Unscheduled</b>')
+    assert bot.send_message.await_args_list[-2].args[1].startswith('<b>更新了第 1 項任務</b>')
+    assert bot.send_message.await_args_list[-1].args[1].startswith('<b>還沒安排</b>')
     assert send('/done 1').status_code == 200
-    assert bot.send_message.call_args.args[1] == 'Completed Test task\n\nNo open tasks, Sir. A welcome state of affairs.'
+    assert bot.send_message.call_args.args[1] == '完成了「Test task」\n\n現在沒有待辦了'
     assert service.list_open() == []
     assert send('/done 3').status_code == 200
-    assert bot.send_message.call_args.args[1] == 'Task 3 not found.\n\nNo open tasks, Sir. A welcome state of affairs.'
+    assert bot.send_message.call_args.args[1] == '找不到第 3 項任務\n\n現在沒有待辦了'
     parse_count = main.ai.parse.await_count
     assert send('/reschedule 4 tomorrow').status_code == 200
-    assert bot.send_message.call_args.args[1] == 'I could not recognise that request, Sir. Please use /info for the available options.'
+    assert bot.send_message.call_args.args[1] == '我沒看懂這個指令，可以用 /info 看有哪些指令'
     assert main.ai.parse.await_count == parse_count
     for removed in ('/prepare 27', '/draft 27', '/preparation_budget'):
         assert send(removed).status_code == 200
-        assert bot.send_message.call_args.args[1] == 'I could not recognise that request, Sir. Please use /info for the available options.'
+        assert bot.send_message.call_args.args[1] == '我沒看懂這個指令，可以用 /info 看有哪些指令'
     assert main.ai.parse.await_count == parse_count
     service.create('Draft roadmap')
     main.ai.edit = AsyncMock(return_value=ParsedTask(
         'Finalize roadmap', datetime(2026, 10, 3, 18, tzinfo=config.tz), 'Chronos'))
     assert send('/edit 1 改成完成 roadmap 並移到 10/03 18:00').status_code == 200
-    assert bot.send_message.await_args_list[-2].args[1].startswith('<b>Updated · Task 1</b>')
+    assert bot.send_message.await_args_list[-2].args[1].startswith('<b>更新了第 1 項任務</b>')
     assert bot.send_message.await_args_list[-1].args[1] == (
-        '<b>Unscheduled</b>\n'
+        '<b>還沒安排</b>\n'
         '1. 🚨 <b>Finalize roadmap</b>\n'
-        '<b>Due</b> 10/03 (Sat) 18:00\n'
+        '<b>期限</b> 10/03 (Sat) 18:00\n'
         '<b>#Chronos</b>')
 
 
@@ -442,7 +442,7 @@ def test_failed_edit_is_saved_and_can_be_retried_by_stable_task_id(system):
     assert client.post('/telegram/webhook', headers=headers, json=payload).status_code == 200
     error_message = bot.send_message.await_args_list[-1]
     assert error_message.args[1] == (
-        '<b>Update failed · Task 1</b>\n'
+        '<b>第 1 項任務剛剛沒能更新</b>\n'
         'provider unavailable\nTask 1 is unchanged. '
         'The command is saved; use the button below to retry.'
     )
@@ -460,8 +460,8 @@ def test_failed_edit_is_saved_and_can_be_retried_by_stable_task_id(system):
     assert client.post('/telegram/webhook', headers=headers, json=callback).status_code == 200
     assert service.list_open()[0]['title'] == 'Short title'
     assert main.db.get_pending_task_edit(70) is None
-    assert bot.send_message.await_args_list[-2].args[1].startswith('<b>Updated · Task 1</b>')
-    assert bot.send_message.await_args_list[-1].args[1].startswith('<b>Unscheduled</b>')
+    assert bot.send_message.await_args_list[-2].args[1].startswith('<b>更新了第 1 項任務</b>')
+    assert bot.send_message.await_args_list[-1].args[1].startswith('<b>還沒安排</b>')
     bot.request.assert_awaited_with('editMessageReplyMarkup', {
         'chat_id': 123, 'message_id': 701, 'reply_markup': {'inline_keyboard': []},
     })
@@ -537,7 +537,7 @@ def test_persistence_order_and_reschedule(tmp_path):
     reopened = TaskService(Database(db.path), tz)
     assert [x['id'] for x in reopened.list_open()] == [earlier['id'], later['id'], no_due['id']]
     formatted = format_tasks(reopened.list_open(), tz, now=datetime(2026, 9, 14, tzinfo=tz))
-    assert formatted.startswith('<b>Unscheduled</b>\n1. <b>較早</b>\n<b>Due</b> 09/19 (Sat) 10:00')
+    assert formatted.startswith('<b>還沒安排</b>\n1. <b>較早</b>\n<b>期限</b> 09/19 (Sat) 10:00')
     assert '#Chronos' in formatted
     assert reopened.complete(earlier['id'])
     assert not reopened.postpone(earlier['id'], datetime.now(tz))
@@ -712,7 +712,7 @@ def test_clear_requires_button_confirmation_and_deletes_every_task(system):
         'id': 'clear-1', 'data': confirm, 'message': {'chat': {'id': 123}}}}
     assert client.post('/telegram/webhook', headers=headers, json=callback).status_code == 200
     assert service.list_open() == []
-    assert bot.send_message.call_args.args[1] == 'Deleted 2 tasks.\n\nNo open tasks, Sir. A welcome state of affairs.'
+    assert bot.send_message.call_args.args[1] == '已刪除 2 項任務，現在沒有待辦了'
     bot.answer_callback_query.assert_awaited_with('clear-1')
     for _ in range(2):
         assert client.post('/telegram/webhook', headers=headers, json=callback).status_code == 200
@@ -826,12 +826,12 @@ def test_batch_acknowledgement_delivers_once_and_keeps_learning_trigger(system, 
     assert client.post("/telegram/webhook", headers=headers, json=payload).status_code == 200
     assert len(service.list_open()) == 2
     assert bot.send_message.await_count == 1
-    assert "已加入 2 項待辦" in bot.send_message.await_args.args[1]
+    assert "幫你加了 2 項待辦" in bot.send_message.await_args.args[1]
     assert len(bot.send_message.await_args.kwargs["reply_markup"]["inline_keyboard"]) == 2
     calendar.tick.assert_awaited()
 
 
-@pytest.mark.parametrize("text,fragment", [("你好", "Hello, Sir"), ("謝謝", "welcome"), ("Are you human?", "AI assistant")])
+@pytest.mark.parametrize("text,fragment", [("你好", "嗨"), ("謝謝", "不客氣"), ("Are you human?", "我是 Chronos")])
 def test_social_webhook_replay_has_no_task_side_effects(system, text, fragment):
     client, service, bot, config = system
     payload = {"update_id": 992031, "message": {"message_id": 992030,
@@ -868,4 +868,4 @@ def test_start_shares_task_list_response_without_ai_or_mutation(system, populate
         assert 'Review project requirements' in responses[0].args[1]
         assert responses[0].kwargs['reply_markup'] == main.task_review.OPEN_KEYBOARD
     else:
-        assert 'No open tasks' in responses[0].args[1]
+        assert '現在沒有待辦了' in responses[0].args[1]

@@ -474,16 +474,16 @@ class LearningCalendar:
                 detail = (f"No continuous {state['minutes']}-minute block fits {scope} within your working hours, "
                     "current commitments and daily workload limit. Try another duration or planning window.")
             else:
-                detail = 'This saved allocation has no valid time. Use Replan to search current availability.'
-            text = (f"<b>I could not find a suitable work session, Sir.</b>\n{escape(task['title'])}\n" + detail)
+                detail = '原先的時段已經不能用了，可以按「再找時段」'
+            text = (f"我沒找到合適的時段\n{escape(task['title'])}\n" + detail)
             if state.get('nightly_invalid_reasons'):
                 text += '\n' + self.allocation_explanation(state)
-            buttons = self.buttons(task["id"], state, [("retry", "Replan"), ("postpone", "Defer")])
+            buttons = self.buttons(task["id"], state, [("retry", "再找時段"), ("postpone", "先暫緩")])
             if search and state["minutes"] >= 30:
                 buttons = self.buttons(task["id"], state, [("split", "分次完成")]) + buttons
         else:
             end = datetime.fromisoformat(state["end"]).astimezone(self.settings.tz)
-            text = (f"<b>Your proposed work session, Sir.</b>\n{escape(task['title'])}\n"
+            text = (f"這個時段你方便嗎？\n{escape(task['title'])}\n"
                     f"{display_time(state['start'], self.settings.tz)}–{end:%H:%M}")
             if state.get('duration_source') == 'nightly_ai':
                 estimate = state.get('duration_estimate', {}).get('estimated_minutes')
@@ -494,15 +494,15 @@ class LearningCalendar:
                 if state.get('nightly_overview'):
                     text = state['nightly_overview'] + '\n\n' + text
             if state.get("progress_note"):
-                text += f"\n\nExecution update · {escape(state['progress_note'])}"
+                text += f"\n\n上次進度：{escape(state['progress_note'])}"
             if state.get("calendar_moves"):
-                text += "\n\n<b>Schedule changes requiring approval</b>"
+                text += "\n\n<b>需要你確認的調整</b>"
                 for move in state["calendar_moves"]:
                     text += (f"\n{escape(move['title'])}\n"
                         f"{display_time(move['old_start'], self.settings.tz)}–{datetime.fromisoformat(move['old_end']):%H:%M}"
                         f" → {display_time(move['start'], self.settings.tz)}–{datetime.fromisoformat(move['end']):%H:%M}")
             buttons = self.buttons(task["id"], state, [
-                ("approve", "Confirm schedule"), ("edit", "Adjust plan"), ("postpone", "Defer")])
+                ("approve", "確認安排"), ("edit", "調整安排"), ("postpone", "先暫緩")])
         return text, buttons
 
     @staticmethod
@@ -530,12 +530,12 @@ class LearningCalendar:
             values.append(("lots", f"{lots} min"))
         if shorter < state["minutes"]:
             values.append(("shorter", f"{shorter} min"))
-        options = self.buttons(task_id, state, [*values, ("earlier", "Earlier"), ("later", "Later"),
-            ("shuffle", "Find another slot"), ("manual", "Set manually"), ("postpone", "Defer")])
+        options = self.buttons(task_id, state, [*values, ("earlier", "提早"), ("later", "延後"),
+            ("shuffle", "換個時段"), ("manual", "指定時間"), ("postpone", "先暫緩")])
         end = datetime.fromisoformat(state["end"]).astimezone(self.settings.tz)
-        return {"messages": [{"text": f"Current execution plan · {display_time(state['start'], self.settings.tz)}–{end:%H:%M}\n"
-            "How should I adjust this plan?\n"
-            "A revised plan may move another eligible commitment and still requires confirmation.",
+        return {"messages": [{"text": f"目前安排：{display_time(state['start'], self.settings.tz)}–{end:%H:%M}\n"
+            "想怎麼調整？\n"
+            "調整後可能會移動其他可挪的行程，會先請你確認",
             "reply_markup": {"inline_keyboard": [[button] for button in options]},
             "learning_menu": {"task_id": task_id, "token": state["token"]}}]}
 
@@ -656,7 +656,7 @@ class LearningCalendar:
                 "retire_message_ids": list(dict.fromkeys([*queue.get("retire_message_ids", []),
                     *(current.get(key) for key in ("message_id", "edit_message_id") if current.get(key))]))})
         self.db._run_task_action(record_booking)
-        return f"Time block scheduled\n{display_time(state['start'], self.settings.tz)}–{datetime.fromisoformat(state['end']):%H:%M}"
+        return f"幫你排好了\n{display_time(state['start'], self.settings.tz)}–{datetime.fromisoformat(state['end']):%H:%M}"
 
     async def callback(self, action, task_id, token, message_id):
         if action == 'refreshfeedback':
@@ -693,7 +693,7 @@ class LearningCalendar:
                         if old.get("token") == state["token"] and old["status"] in {"proposed", "editing"} else old)
                     if changed.get("token") == state["token"] and changed["status"] == "editing":
                         return await self.dated_edit_menu(task_id, changed)
-                    return "The execution plan changed. Open Adjust plan on the latest card."
+                    return "安排剛更新了，可以在最新的卡片按「調整安排」"
                 text, buttons = self.proposal_content(task, state)
                 return {"messages": [{"text": "This execution plan was updated. Review the latest version below.\n\n" + text,
                     "parse_mode": "HTML", "reply_markup": {"inline_keyboard": [buttons[i:i+2] for i in range(0, len(buttons), 2)]},
@@ -754,20 +754,20 @@ class LearningCalendar:
             return await self.dated_edit_menu(task_id, state)
         if re.fullmatch(r'day\d{8}', action):
             if state['status'] != 'editing':
-                return 'This adjustment menu is no longer active. Use Adjust plan on the latest execution plan.'
+                return '這組選項已經過期，可以在最新的卡片按「調整安排」'
             try:
                 day = datetime.strptime(action[3:], '%Y%m%d').replace(tzinfo=self.settings.tz)
             except ValueError:
-                return 'Invalid planning date. Open Adjust plan again.'
+                return '這個日期無法安排，可以再按一次「調整安排」'
             if not 1 <= (day.date() - now.date()).days <= 3:
-                return 'This date option expired. Open Adjust plan again.'
+                return '這個日期選項已經過期，可以再按一次「調整安排」'
             return await self.revise(task_id, token, day.strftime('%Y-%m-%d'), now)
         if action in {"more", "lots", "shuffle", "manual"}:
             if state["status"] != "editing":
-                return "This adjustment menu is no longer active. Use Adjust plan on the latest execution plan."
+                return "這組選項已經過期，可以在最新的卡片按「調整安排」"
             if action != "manual":
                 return await self.revise(task_id, token, action, now)
-            return {"messages": [{"text": "<b>Adjust execution plan</b>\n\n"
+            return {"messages": [{"text": "<b>調整安排</b>\n\n"
                 "Reply with a start time, duration, or both.\n\n"
                 "<b>Examples</b>\n"
                 "• One hour on Sunday morning\n"
@@ -775,7 +775,7 @@ class LearningCalendar:
                 "• <code>10/20 15:00 60</code> — 60 minutes\n\n"
                 "Send your reply here. /cancel returns to the edit menu.\n\n"
                 + ("Routine changes will be scheduled automatically; exceptions need your decision." if self.settings.learning_auto_accept
-                   else "Review the revised execution plan, then tap <b>Confirm schedule</b> to book."),
+                   else "看一下調整後的時段，合適的話就按「確認安排」"),
                 "parse_mode": "HTML",
                 "reply_markup": {"force_reply": True}, "learning_edit": {"task_id": task_id, "token": token}}]}
         if action in {"done", "partial", "skipped", "makeup"} and state.get("timeout_move"):
@@ -972,8 +972,8 @@ class LearningCalendar:
         if not self.db._run_task_action(save):
             return "Another execution plan or booking changed while editing. Choose the adjustment again."
         if self.settings.learning_auto_accept:
-            return "Updated. I’ll arrange the work session and report the result; exceptions will need your decision."
-        return ("Updated. Review the new execution plan and press Confirm schedule to book it."
+            return "時段更新了，我會接著安排並回報結果，有例外再請你確認"
+        return ("時段更新了，合適的話就按「確認安排」"
                 + (f" {len(displaced)} unapproved plans will be rearranged; they still need confirmation." if displaced else ""))
 
     def complete_unbooked(self, task, state, now):
@@ -1004,7 +1004,7 @@ class LearningCalendar:
             return True
         if not self.db._run_task_action(complete):
             return "The task or execution plan changed. Review its latest status."
-        return f"Completed · {task['title']}\nProposal withdrawn. No calendar event was created."
+        return f"「{task['title']}」標成完成了，原本提議的時段也已取消，沒有加到行事曆"
 
     async def revise_natural(self, task, state, instruction, now):
         try:
@@ -1102,7 +1102,7 @@ class LearningCalendar:
             return f"{start:%Y-%m-%d %H:%M} {minutes}"
         if option not in {"shuffle", "later"} and datetime.fromisoformat(state["start"]) > now:
             reply = await self._revise(task["id"], state["token"], instruction(datetime.fromisoformat(state["start"])), now)
-            if reply.startswith("Updated"):
+            if reply.startswith("時段更新了"):
                 return reply
         await self.calendar.verify_owner()
         busy = await self.calendar.busy(now, now + timedelta(days=7))
@@ -1581,4 +1581,4 @@ class LearningCalendar:
                 "<code>/plan ID</code> — Request an execution plan or resume a task.",
                 "<code>/planedit ID your request</code> — Describe your preferred time and duration naturally.",
                 "<code>/taskupdate ID minutes done|partial|skipped</code> — Record the actual time and outcome."])
-        return "\n".join(lines).strip() or "No task plans yet."
+        return "\n".join(lines).strip() or "目前還沒有任務安排"

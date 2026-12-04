@@ -344,5 +344,5 @@ def test_deadlines(store,mode,text,record_property):
             store.edit_task(task['id'],'Report',NOW+timedelta(hours=3),None,{})
             assert asyncio.run(send_deadline_reminders(store,bot,CFG,now=NOW))=={'sent':1}
         if mode=='hour':assert reminder_stage(task,NOW,CFG.tz)[0]=='hour'
-        if mode=='date_only':assert 'time unspecified' in bot.send_message.await_args.args[1]
+        if mode=='date_only':assert '還沒指定幾點' in bot.send_message.await_args.args[1]
     note(record_property,'deadlines',mode,text,result,[str(c) for c in bot.mock_calls])

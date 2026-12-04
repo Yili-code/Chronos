@@ -77,8 +77,8 @@ def test_content_clarification_keeps_original_target_and_instruction(store, monk
     saved = main.tasks.list_open()[0]
     assert saved['title'] == task['title']
     assert saved['timing']['content'] == 'One programming problem remaining'
-    assert '<b>Before</b>' in result['reply'] and '<b>After</b>' in result['reply']
-    assert '<b>Content</b>' in result['reply']
+    assert '<b>原本</b>' in result['reply'] and '<b>改成</b>' in result['reply']
+    assert '<b>內容</b>' in result['reply']
     assert 'One programming problem remaining' in main.format_tasks([saved], main.settings.tz)
     store.undo_task_edit()
     restored = main.tasks.list_open()[0]
@@ -90,7 +90,7 @@ def test_ai_content_edit_rejects_title_mutation(monkeypatch):
     fields = {k: {'op': 'keep', 'value': None} for k in TaskEditOutput.model_fields}
     fields['title'] = FieldEdit(op='set', value='Wrong title')
     monkeypatch.setattr(ai, '_generate_output', AsyncMock(return_value=TaskEditOutput(**fields)))
-    with pytest.raises(AIError, match='preserve'):
+    with pytest.raises(AIError, match='保留任務標題'):
         asyncio.run(ai.edit({'title': 'Stable title'}, '修改內容為剩下一題'))
 
 

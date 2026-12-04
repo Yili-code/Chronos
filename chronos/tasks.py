@@ -276,10 +276,16 @@ def canonical_project(value: str) -> str:
     return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", value.casefold())).strip("-")
 
 
+TASK_TIMING_LABELS = {
+    "Content": "內容", "Due": "期限", "Scheduled": "預計處理",
+    "Course / event": "課程／活動", "Time needs clarification": "待確認時間",
+}
+
+
 def format_tasks(tasks: list[dict], tz, project_aliases: dict[str, str] | None = None, *, now: datetime | None = None) -> str:
     if not tasks:
-        return "No open tasks, Sir. A welcome state of affairs."
-    sections = [("Scheduled", []), ("Unscheduled", [])]
+        return "現在沒有待辦了"
+    sections = [("已安排", []), ("還沒安排", [])]
     for position, task in enumerate(tasks, start=1):
         section = sections[0 if task.get("scheduled_slot") or (task.get("timing") or {}).get("scheduled") else 1][1]
         section.append((position, task))
@@ -337,13 +343,13 @@ def format_task_block(
         start = datetime.fromisoformat(slot["start"]).astimezone(tz)
         end = datetime.fromisoformat(slot["end"]).astimezone(tz)
         end_text = end.strftime("%H:%M") if start.date() == end.date() else display_time(slot["end"], tz)
-        lines.append(f"<b>Scheduled</b> {escape(display_time(slot['start'], tz))}–{escape(end_text)}")
+        lines.append(f"<b>預計處理</b> {escape(display_time(slot['start'], tz))}–{escape(end_text)}")
     for label, value in timing_details(task, tz):
         if slot and label == "Scheduled":
             continue
-        lines.append(f"<b>{label}</b> {escape(value)}")
+        lines.append(f"<b>{TASK_TIMING_LABELS[label]}</b> {escape(value)}")
     if task.get("planning_status") == "postponed":
-        lines.append("<b>Status</b> Waiting for external conditions")
+        lines.append("<b>進度</b> 等外部條件就緒")
     if task.get("project"):
         project = project_display_name(str(task["project"]), project_aliases)
         lines.append(f"<b>#{escape(project)}</b>")
