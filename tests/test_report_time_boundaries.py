@@ -19,7 +19,7 @@ def test_dst_uses_elapsed_minutes(start,end,expected):
     day=datetime.fromisoformat(start).date()
     a=datetime.combine(day,datetime.min.time(),tz)
     assert occupied_minutes(intervals([event],a,a+timedelta(days=1),tz))==expected
-    assert f'{expected} minutes' in '\n'.join(render_agenda([event],day,tz))
+    assert f'{expected} 分鐘' in '\n'.join(render_agenda([event],day,tz))
 
 
 @pytest.mark.parametrize('end',['2026-11-03T11:00:00','2026-11-03T09:00:00+08:00','invalid'])
