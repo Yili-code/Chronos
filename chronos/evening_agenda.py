@@ -9,7 +9,7 @@ from .task_timing import display_date
 from .tasks import project_display_name
 
 
-def render_agenda(events, day, tz, label="Tomorrow", db=None, now=None, show_task_ids=False, *, heading=None,
+def render_agenda(events, day, tz, label="明天", db=None, now=None, show_task_ids=False, *, heading=None,
                   compact=False, show_project_tags=False, event_groups=None):
     if db is not None and heading is None:
         from .planning_holds import events as hold_events
@@ -22,7 +22,7 @@ def render_agenda(events, day, tz, label="Tomorrow", db=None, now=None, show_tas
     project_aliases = None
     rows = []
     for event in events:
-        title = escape((event.get("summary") or "Untitled event")[:500])
+        title = escape((event.get("summary") or "未命名行程")[:500])
         if compact:
             title = " ".join(title.split())
         props = event.get("extendedProperties", {}).get("private", {})
@@ -36,22 +36,22 @@ def render_agenda(events, day, tz, label="Tomorrow", db=None, now=None, show_tas
                 if current.get("token") == token:
                     state = current
             outcome = state.get("feedback", {}).get("outcome")
-            marker = {"done": "✓ Finished", "partial": "◐ Incomplete", "skipped": "− Skipped"}.get(outcome)
+            marker = {"done": "✓ 已完成", "partial": "◐ 做了一部分", "skipped": "− 已略過"}.get(outcome)
             task_id = str(props.get("chronosTask", ""))
             if marker is None and task_id.isdecimal():
                 current = current if current is not None else db.get_task_action_state("learning:task:" + task_id) or {}
                 if current.get("token") == token:
                     task = db.get_task(int(task_id))
                     if task and task.get("status") == "done":
-                        marker = "✓ Finished"
+                        marker = "✓ 已完成"
             finish = event.get("end", {}).get("dateTime")
             if marker is None and finish and datetime.fromisoformat(finish) <= now:
-                marker = "◇ Awaiting"
+                marker = "◇ 還沒回報"
         if marker:
             title += (" · " if compact else "\n") + marker
         if event["start"].get("date"):
             start = event["start"]["date"]
-            rows.append((start, f"All day · {title}", event))
+            rows.append((start, f"全天 · {title}", event))
         else:
             start = datetime.fromisoformat(event["start"]["dateTime"]).astimezone(tz)
             end = datetime.fromisoformat(event["end"]["dateTime"]).astimezone(tz)
@@ -71,7 +71,7 @@ def render_agenda(events, day, tz, label="Tomorrow", db=None, now=None, show_tas
                         hashtag = f" · #{escape(project)}"
                 row = f"{begin}–{stop}{hashtag}\n{title}"
             else:
-                row = f"{begin}–{stop} · {title}" if compact else f"{begin}–{stop} · {duration} minutes{task_suffix}\n{title}"
+                row = f"{begin}–{stop} · {title}" if compact else f"{begin}–{stop} · {duration} 分鐘{task_suffix}\n{title}"
             rows.append((start.isoformat(), row, event))
     parts, text = [], heading
     first_row = True
@@ -82,13 +82,13 @@ def render_agenda(events, day, tz, label="Tomorrow", db=None, now=None, show_tas
             if event_groups is not None:
                 event_groups.append(group)
             group = []
-            text = heading + " · continued"
+            text = heading + " · 續"
             first_row = True
         separator = "\n\n" if first_row or not compact else "\n"
         text += (separator if text else "") + row
         first_row = False
         group.append(event)
-    parts.append(text if rows else (heading + "\n\n" if heading else "") + "No events scheduled.")
+    parts.append(text if rows else (heading + "\n\n" if heading else "") + "沒有行程安排")
     if event_groups is not None:
         event_groups.append(group)
     return parts
@@ -133,7 +133,7 @@ async def agenda_messages(calendar, settings, now=None, *, day_offset=1, db=None
     await calendar.verify_owner()
     events = await calendar.agenda(start, end)
     groups = []
-    parts = render_agenda(events, day, settings.tz, "Today" if day_offset == 0 else "Tomorrow", db=db, now=now,
+    parts = render_agenda(events, day, settings.tz, "今天" if day_offset == 0 else "明天", db=db, now=now,
                           show_project_tags=day_offset == 0, event_groups=groups)
     messages = [{'text': part, 'parse_mode': 'HTML'} for part in parts]
     if day_offset == 0 and db is not None:
@@ -208,7 +208,7 @@ async def send_today_agenda(db, calendar, telegram, settings, now=None):
     await calendar.verify_owner()
     start = datetime.combine(day, time.min, settings.tz)
     events = await calendar.agenda(start, start + timedelta(days=1))
-    parts = render_agenda(events, day, settings.tz, "Today", now=now)
+    parts = render_agenda(events, day, settings.tz, "今天", now=now)
     fingerprint = sha256("\0".join(parts).encode("utf-8")).hexdigest()
     state = db.get_task_action_state(key)
 

@@ -51,4 +51,4 @@ def test_free2h_command_is_read_only(system,monkeypatch):
 def test_free2h_calendar_failure_does_not_report_false_availability(system,monkeypatch):
     calendar=AsyncMock();calendar.busy.side_effect=CalendarError('offline')
     monkeypatch.setattr(main,'google_calendar',calendar)
-    assert 'unavailable' in asyncio.run(main.prepare_message('/free'))()
+    assert '查不到' in asyncio.run(main.prepare_message('/free'))()

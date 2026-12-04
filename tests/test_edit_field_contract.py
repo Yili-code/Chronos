@@ -33,5 +33,5 @@ def test_content_payload_cannot_authorize_title_mutation(monkeypatch,text):
     fields={k:{'op':'keep','value':None} for k in TaskEditOutput.model_fields}
     fields['title']=FieldEdit(op='set',value='Draft')
     monkeypatch.setattr(ai,'_generate_output',AsyncMock(return_value=TaskEditOutput(**fields)))
-    with pytest.raises(AIError,match='preserve'):
+    with pytest.raises(AIError,match='保留任務標題'):
         asyncio.run(ai.edit({'title':'Original'},text))

@@ -5,13 +5,13 @@ from .settings import Settings
 from .telegram import TelegramClient
 
 COMMANDS = {
-    "task": "查看任務",
+    "task": "View tasks",
     "plan": "Review task plans",
-    "replan_unreported": "重排時段已過且未回報的任務",
-    "today": "View today's calendar agenda",
-    "tomorrow": "View tomorrow's calendar agenda",
-    "free": "Find free calendar slots",
-    "info": "簡短說明",
+    "replan_unreported": "Reschedule tasks with elapsed sessions and no progress report",
+    "today": "View today's agenda",
+    "tomorrow": "View tomorrow's agenda",
+    "free": "Find available time slots",
+    "info": "Show help",
 }
 
 

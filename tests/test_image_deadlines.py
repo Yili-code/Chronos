@@ -216,7 +216,7 @@ def test_event_photo_webhook_previews_then_books_calendar_once(system, monkeypat
     assert "資工系館 301 電腦教室" in bot.send_message.await_args.args[1]
     markup = bot.send_message.await_args.kwargs["reply_markup"]
     allow, cancel = markup["inline_keyboard"][0]
-    assert allow["text"] == "Allow" and cancel["text"] == "Cancel"
+    assert allow["text"] == "確認加入" and cancel["text"] == "取消"
     callback = {"update_id": 101, "callback_query": {"id": "confirm", "data": allow["callback_data"],
                 "message": {"message_id": 11, "chat": {"id": 123}}}}
     for _ in range(2):

@@ -150,5 +150,5 @@ def test_failed_edit_preserves_undo_and_retry_creates_undo(system, monkeypatch):
     action = asyncio.run(main.prepare_pending_edit('edit:retry:701'))
     main.db.process_update(702, action)
     assert service.list_open()[0]["title"] == "Retried"
-    assert "Edit undone" in asyncio.run(main.handle_message('/undo'))
+    assert "已恢復修改前的內容" in asyncio.run(main.handle_message('/undo'))
     assert service.list_open()[0]["title"] == "First"

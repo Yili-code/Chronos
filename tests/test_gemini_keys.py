@@ -57,7 +57,7 @@ def test_dual_key_transient_failures_are_bounded_and_cool_down(monkeypatch):
     mock_provider(monkeypatch, handler)
     ai = ExternalAI(dual_config())
     for _ in range(2):
-        with pytest.raises(AIError, match='temporarily unavailable'):
+        with pytest.raises(AIError, match='暫時連不上'):
             asyncio.run(ai.parse('Synthetic task'))
     assert seen == ['test-secret', 'secondary-secret', 'test-secret']
 
@@ -90,7 +90,7 @@ def test_invalid_successful_response_does_not_switch(monkeypatch):
         seen.append(request.headers['x-goog-api-key'])
         return httpx.Response(200, json={'candidates': []})
     mock_provider(monkeypatch, handler)
-    with pytest.raises(AIError, match='invalid response'):
+    with pytest.raises(AIError, match='沒能讀懂 AI 回傳的內容'):
         asyncio.run(ExternalAI(dual_config()).parse('Synthetic task'))
     assert seen == ['test-secret']
 
@@ -103,7 +103,7 @@ def test_both_keys_exhausted_are_bounded_and_skip_during_cooldown(monkeypatch):
     mock_provider(monkeypatch, handler)
     ai = ExternalAI(dual_config())
     for _ in range(2):
-        with pytest.raises(AIError, match='temporarily unavailable'):
+        with pytest.raises(AIError, match='暫時連不上'):
             asyncio.run(ai.parse('Synthetic task'))
     assert seen == ['test-secret', 'secondary-secret']
 

@@ -164,7 +164,7 @@ def test_real_command_actions_do_not_read_after_firestore_writes(monkeypatch):
     action = asyncio.run(main.prepare_message("/add Newly created"))
     receipt = db.process_update(3, action)
     assert len(receipt["messages"]) == 2
-    assert receipt["messages"][1]["text"] == "<b>Unscheduled</b>\n1. <b>Newly created</b>"
+    assert receipt["messages"][1]["text"] == "<b>還沒安排</b>\n1. <b>Newly created</b>"
     assert db.list_open_tasks()[0]["due_at"] is None
     assert db.get_update(3) == receipt
 
@@ -307,7 +307,7 @@ def test_firestore_clear_callback_does_not_read_after_writing(monkeypatch):
 
     receipt = db.process_update(102, main.clear_tasks_reply)
 
-    assert receipt == {"reply": "Deleted 1 task.\n\nNo open tasks, Sir. A welcome state of affairs.", "delivered": False}
+    assert receipt == {"reply": "已刪除 1 項任務，現在沒有待辦了", "delivered": False}
     assert service.list_open() == []
 
 
@@ -416,7 +416,7 @@ def test_batch_done_is_replay_safe_with_firestore(monkeypatch):
     action = asyncio.run(main.prepare_message("/done 7 8 9 10"))
     receipt = db.process_update(1, action)
     assert receipt["reply"].split("\n\n")[0].splitlines() == [
-        f"Completed Task {position}" for position in (7, 8, 9, 10)
+        f"完成了「Task {position}」" for position in (7, 8, 9, 10)
     ]
     assert db.process_update(1, action) == receipt
     assert [task["title"] for task in db.list_open_tasks()] == [

@@ -292,13 +292,14 @@ async def deliver(planner, now=None):
             a, b = (datetime.fromisoformat(value).astimezone(planner.settings.tz) for value in pair)
             return f'{a:%m/%d %H:%M}–{b:%m/%d %H:%M}' if a.date() != b.date() else f'{a:%m/%d %H:%M}–{b:%H:%M}'
 
-        outcome = ('任務已自動重新安排' if notice['new'] else '任務未能自動重新安排')
-        reason = '已過安排時間且未回報進度' if notice.get('source') == 'manual_unreported' else '超過 60 分鐘未回報進度'
-        if notice.get('source') == 'manual_unreported':
-            outcome = '任務已重新安排' if notice['new'] else '任務未能重新安排'
-        text = '\n'.join([outcome, notice['title'], '原因：' + reason,
-                         '原安排：' + label(notice['old']),
-                         '新安排：' + label(notice['new']) if notice['new'] else notice['failure']])
+        reason = ('原本的時段已過' if notice.get('source') == 'manual_unreported'
+                  else '原本的時段結束超過 60 分鐘了')
+        task = f"「{notice['title']}」"
+        original = label(notice['old'])
+        if notice['new']:
+            text = f"{task}{reason}，還沒收到進度回報，我幫你從 {original} 改到 {label(notice['new'])}"
+        else:
+            text = f"{task}原本排在 {original}，{reason}，還沒收到進度回報，這次沒能改期\n{notice['failure']}"
         try:
             result = await planner.telegram.send_message(notice['chat_id'], text, requires_response=True,
                 reply_markup={'inline_keyboard': [[{'text': '已讀', 'callback_data': 'timeout-read:' + token}]]})

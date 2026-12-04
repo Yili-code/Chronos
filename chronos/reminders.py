@@ -48,21 +48,23 @@ def line(item, settings):
 async def command(db, ai, calendar, settings, text, chat_id, update_id, now=None):
     now = now or datetime.now(settings.tz)
     if text.strip() == '/reminders':
+        labels = {'active': '已設定', 'pending': '等你確認', 'sending': '傳送中',
+                  'uncertain': '還沒確認是否送達', 'failed': '傳送失敗'}
         items = (db.get_task_action_state(KEY) or {}).values()
-        return '\n\n'.join(f"{item['token']} · {item['status']} · {line(item, settings)}" for item in items
+        return '\n\n'.join(f"{item['token']} · {labels[item['status']]} · {line(item, settings)}" for item in items
                            if item['status'] in {'active', 'pending', 'sending', 'uncertain', 'failed'}
-                           and not (item['status'] == 'pending' and preview_expired(item, now))) or 'You have no upcoming reminders, Sir.'
+                           and not (item['status'] == 'pending' and preview_expired(item, now))) or '接下來沒有提醒'
     if text.startswith('/cancelreminder '):
         return cancel(db, text.split(maxsplit=1)[1].strip(), chat_id)
     output = await ai.parse_reminder(re.sub(r'^/remind\s*', '', text), now)
     if not output.actionable or not output.start:
-        return 'Please specify an unambiguous date and time, including AM/PM. No reminder added.'
+        return '想在哪天幾點提醒？可以說「明天下午 3 點」'
     try:
         start = datetime.fromisoformat(output.start)
         if start.utcoffset() is None or start <= now:
             raise ValueError()
     except ValueError:
-        return 'Choose a future date and time with a timezone. No reminder added.'
+        return '還沒加上提醒，請給我一個未來的日期、時間和時區'
     minutes = output.minutes or (30 if output.kind in {'call', 'meeting'} else 1)
     end = start + timedelta(minutes=minutes)
     await calendar.verify_owner()
@@ -84,12 +86,12 @@ async def command(db, ai, calendar, settings, text, chat_id, update_id, now=None
         return items
     item = db.mutate_task_action_state(KEY, save)[token]
     if item['status'] == 'pending':
-        return {'messages': [{'text': '<b>This overlaps another commitment, Sir. Add it anyway?</b>\n' + line(item, settings)
+        return {'messages': [{'text': '這個時間跟其他安排撞到了，還要加提醒嗎？\n' + line(item, settings)
                  + '\n\n' + '\n'.join(item['conflicts']), 'parse_mode': 'HTML',
                  'reply_markup': {'inline_keyboard': [[
-                     {'text': 'Add anyway', 'callback_data': 'reminder:allow:' + token},
-                     {'text': 'Cancel', 'callback_data': 'reminder:cancel:' + token}]]}}]}
-    return {'messages': [{'text': '<b>Your reminder is set, Sir.</b>\n' + line(item, settings), 'parse_mode': 'HTML'}]}
+                     {'text': '還是加上', 'callback_data': 'reminder:allow:' + token},
+                     {'text': '取消', 'callback_data': 'reminder:cancel:' + token}]]}}]}
+    return {'messages': [{'text': '幫你設好提醒了\n' + line(item, settings), 'parse_mode': 'HTML'}]}
 
 
 def cancel(db, token, chat_id):
@@ -98,7 +100,7 @@ def cancel(db, token, chat_id):
 
 def confirm(db, token, action, chat_id, now=None):
     now = now or datetime.now().astimezone()
-    reply = 'This reminder is no longer pending.'
+    reply = '這則提醒現在不能再操作了'
     def change(old):
         nonlocal reply
         items = dict(old or {})
@@ -107,11 +109,11 @@ def confirm(db, token, action, chat_id, now=None):
             return items
         if action == 'cancel' and item['status'] in {'pending', 'active'}:
             items[token] = {**item, 'status': 'cancelled'}
-            reply = 'Your reminder has been cancelled, Sir.'
+            reply = '幫你取消提醒了'
         elif action == 'allow' and item['status'] == 'pending':
             expired = preview_expired(item, now)
             items[token] = {**item, 'status': 'expired' if expired else 'active'}
-            reply = 'Preview expired. Send a new reminder.' if expired else 'Reminder added. No completion update needed.'
+            reply = '這個提醒選項已經過期，可以再告訴我你想什麼時候收到提醒' if expired else '提醒加好了，到時候不用回報進度'
         return items
     db.mutate_task_action_state(KEY, change)
     return reply
@@ -155,7 +157,7 @@ async def tick(db, telegram, settings, now=None):
             continue
         status = 'uncertain'
         try:
-            result = await telegram.send_message(item['chat_id'], '<b>A reminder for you, Sir.</b>\n' + line(item, settings), parse_mode='HTML', requires_response=False)
+            result = await telegram.send_message(item['chat_id'], '提醒你一下\n' + line(item, settings), parse_mode='HTML', requires_response=False)
             if result.get('ok'):
                 status = 'sent'
                 sent += 1
