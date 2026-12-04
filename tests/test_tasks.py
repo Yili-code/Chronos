@@ -48,12 +48,12 @@ def test_dynamic_positions_hide_permanent_ids(tmp_path):
 
     assert [task["id"] for task in tasks.list_open()] == [earlier["id"], later["id"], no_due["id"]]
     assert format_tasks(tasks.list_open(), TZ, now=NOW) == (
-        "<b>Unscheduled</b>\n"
+        "<b>還沒安排</b>\n"
         "1. <b>Earlier</b>\n"
-        "<b>Due</b> 09/19 (Sat) 10:00\n"
+        "<b>期限</b> 09/19 (Sat) 10:00\n"
         "<b>#Chronos</b>\n\n"
         "2. <b>Later</b>\n"
-        "<b>Due</b> 09/20 (Sun) 10:00\n\n"
+        "<b>期限</b> 09/20 (Sun) 10:00\n\n"
         "3. <b>No due date</b>"
     )
     assert tasks.complete_position(1)["id"] == earlier["id"]
@@ -70,7 +70,7 @@ def test_course_tasks_share_schedule_groups_and_preserve_html_escaping():
          "due_at": None, "project": "計算機結構"},
     ], TZ)
     assert rendered == (
-        "<b>Unscheduled</b>\n"
+        "<b>還沒安排</b>\n"
         "1. <b>確認資訊安全實務與管理今日上課範圍（10/05）</b>\n"
         "<b>#ISPM</b>\n\n"
         "2. <b>複習計算機結構 10/06：Chapter 2 to around page 43 &amp; examples</b>\n"
@@ -97,8 +97,8 @@ def test_unscheduled_course_tasks_preserve_command_positions(tmp_path):
 
 def test_unscheduled_only_list_hides_empty_scheduled_section():
     rendered = format_tasks([{"title": "Check security 10/15 course scope"}], TZ)
-    assert rendered == "<b>Unscheduled</b>\n1. <b>Check security 10/15 course scope</b>"
-    assert format_tasks([], TZ) == "No open tasks, Sir. A welcome state of affairs."
+    assert rendered == "<b>還沒安排</b>\n1. <b>Check security 10/15 course scope</b>"
+    assert format_tasks([], TZ) == "現在沒有待辦了"
 
 
 @pytest.mark.parametrize("title", [
@@ -114,7 +114,7 @@ def test_unscheduled_only_list_hides_empty_scheduled_section():
 def test_scope_classification_does_not_require_title_date(title):
     task = {"title": title, "timing": {"event": "2026-10-16"}}
     assert is_course_scope_task(task)
-    assert format_tasks([task], TZ).startswith("<b>Unscheduled</b>\n1.")
+    assert format_tasks([task], TZ).startswith("<b>還沒安排</b>\n1.")
 
 
 @pytest.mark.parametrize("title", ["Check project scope", "Learn operating system", "Review class scope", "Check telescope"])
@@ -129,7 +129,7 @@ def test_course_tasks_remain_visible_after_edit_and_database_reopen(tmp_path):
     for current in (tasks, TaskService(Database(tmp_path / "test.db"), TZ)):
         rendered = format_tasks(current.list_open(), TZ)
         assert "2. <b>Check operating system class scope</b>" in rendered
-        assert "Course / event</b> 10/16 (Fri)" in rendered
+        assert "課程／活動</b> 10/16 (Fri)" in rendered
     tasks.edit(task["id"], "Check software engineering course scope", None, None)
     rendered = format_tasks(tasks.list_open(), TZ)
     assert "software engineering" in rendered
@@ -225,10 +225,10 @@ def test_schedule_groups_use_confirmed_booking_and_preserve_positions(tmp_path, 
         scheduled, unscheduled = rendered.split("──────────")
         assert "2. <b>Booked &amp; ready</b>" in scheduled
         assert "10/24 (Sat) 10:30–12:00" in scheduled
-        assert scheduled.count("<b>Scheduled</b> 10/24") == 1
+        assert scheduled.count("<b>預計處理</b> 10/24") == 1
         assert "1. <b>Unplanned</b>" in unscheduled
     else:
-        assert "<b>Scheduled</b>" not in rendered
+        assert "<b>已安排</b>" not in rendered
         assert "10:30" not in rendered
     assert tasks.get_open_by_position(1)["id"] == first["id"]
     assert tasks.get_open_by_position(2)["id"] == second["id"]
@@ -237,7 +237,7 @@ def test_schedule_groups_use_confirmed_booking_and_preserve_positions(tmp_path, 
 def test_scheduled_group_keeps_deadline_and_cross_day_range():
     rendered = format_tasks([{"title": "Overnight", "due_at": "2026-10-26T15:59:00+00:00",
         "scheduled_slot": {"start": "2026-10-24T23:00:00+08:00", "end": "2026-10-25T01:00:00+08:00"}}], TZ, now=NOW)
-    assert rendered.startswith("<b>Scheduled</b>")
+    assert rendered.startswith("<b>已安排</b>")
     assert "10/24 (Sat) 23:00–10/25 (Sun) 01:00" in rendered
-    assert "<b>Due</b> 10/26 (Mon) 23:59" in rendered
+    assert "<b>期限</b> 10/26 (Mon) 23:59" in rendered
     assert "Unscheduled" not in rendered

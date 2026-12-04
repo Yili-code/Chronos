@@ -62,7 +62,7 @@ async def test_timeout_reuses_task_and_event_with_durable_notice(setup, lost_res
     bot.send_message.assert_awaited_once()
     assert bot.send_message.await_args.kwargs['requires_response']
     text = bot.send_message.await_args.args[1]
-    assert '原安排' in text and '新安排' in text
+    assert '我幫你從' in text and '改到' in text
     button = bot.send_message.await_args.kwargs['reply_markup']['inline_keyboard'][0][0]
     token = button['callback_data'].split(':', 1)[1]
     assert planner.db.get_task_action_state(feedback_timeout.notice_key(token))['status'] == 'unread'
@@ -160,7 +160,7 @@ async def test_manual_batch_runs_before_feedback_and_ignores_future_and_reported
     assert await feedback_timeout.replan_unreported(planner, NOW) == '沒有符合條件的任務。'
     await feedback_timeout.deliver(planner, NOW)
     reply = bot.send_message.await_args.args[1]
-    assert '已過安排時間且未回報進度' in reply and '60 分鐘' not in reply
+    assert '還沒收到進度回報' in reply and '60 分鐘' not in reply
 
 
 @pytest.mark.asyncio

@@ -116,7 +116,7 @@ def test_edit_and_undo_use_existing_transaction_and_clear_clarification(store, m
     classify(monkeypatch, action="task_edit", task_ids=[task["id"]], instruction='title: "Final report"')
     store.mutate_task_action_state("intent:clarify:123", lambda _: {
         "expires_at": (datetime.now(main.settings.tz) + timedelta(minutes=5)).isoformat()})
-    assert "Updated" in run("改標題")["reply"]
+    assert "更新了" in run("改標題")["reply"]
     assert main.tasks.list_open()[0]["title"] == "Final report"
     classify(monkeypatch, action="undo")
     run("撤銷剛剛修改", 2)
@@ -178,7 +178,7 @@ def test_shortcuts_and_aliases_work_without_ai(store, monkeypatch):
     monkeypatch.setattr(main.ai, "classify_intent", mock)
     assert asyncio.run(main.handle_message("/task")) == asyncio.run(main.handle_message("/tasks"))
     assert "Work" in asyncio.run(main.handle_message("/done"))
-    assert "Completed Work" in asyncio.run(main.handle_message("/done 1"))
+    assert "完成了「Work」" in asyncio.run(main.handle_message("/done 1"))
     assert len(asyncio.run(main.handle_message("/info"))) < 300
     mock.assert_not_awaited()
 
@@ -261,7 +261,7 @@ def test_valid_agenda_is_read_only(store, monkeypatch):
     monkeypatch.setattr(main, "google_calendar", calendar)
     result = run("11/19 我有甚麼事情")
     assert result["messages"] == [{
-        "text": "<b>11/19 (四)</b>\n\nNo events scheduled.",
+        "text": "<b>11/19 (四)</b>\n\n沒有行程安排",
         "parse_mode": "HTML",
         "delete_after_seconds": 15,
     }]
@@ -430,7 +430,7 @@ def test_batch_creation_is_atomic_and_replay_safe(store, monkeypatch, text):
     acknowledgement = first["messages"][0]
     assert acknowledgement["task_created"] is True
     assert "task_id" not in acknowledgement
-    assert acknowledgement["text"].startswith("<b>已加入 5 項待辦</b>")
+    assert acknowledgement["text"].startswith("幫你加了 5 項待辦")
     assert [row[0]["callback_data"] for row in acknowledgement["reply_markup"]["inline_keyboard"]] == [
         f"task:edit:{task['id']}" for task in main.tasks.list_open()]
     assert first["messages"] == second["messages"]
@@ -460,7 +460,7 @@ def test_ai_acknowledgement_never_changes_tasks_or_calls_edit(store, monkeypatch
     edit = AsyncMock()
     monkeypatch.setattr(main.ai, "edit", edit)
     receipt = run("先保持原樣就好", bound_task_id=task["id"] if bound else None)
-    assert receipt["reply"] == "Understood, Sir."
+    assert receipt["reply"] == "收到"
     assert "messages" not in receipt
     assert main.tasks.list_open() == before
     edit.assert_not_awaited()
@@ -471,16 +471,16 @@ def test_explicit_no_change_reply_skips_ai(store, monkeypatch):
     task = main.tasks.create("Preserve me")
     classify_mock = classify(monkeypatch, action="task_complete", task_ids=[task["id"]])
     before = main.tasks.list_open()
-    assert run("不需要記錄", bound_task_id=task["id"])["reply"] == "Understood, Sir. I’ll leave everything as it is."
+    assert run("不需要記錄", bound_task_id=task["id"])["reply"] == "好，維持原樣"
     assert main.tasks.list_open() == before
     classify_mock.assert_not_awaited()
 
 
 @pytest.mark.parametrize("text,fragment", [
-    ("你好！", "Hello, Sir"), ("Thank you!", "welcome"),
-    ("你是真人嗎？", "AI assistant"), ("Who are you?", "Chronos"),
-    ("不用更新 task list。", "leave everything"),
-    ("What can you do?", "/info"), ("晚安", "Good night"),
+    ("你好！", "嗨"), ("Thank you!", "不客氣"),
+    ("你是真人嗎？", "我是 Chronos"), ("Who are you?", "Chronos"),
+    ("不用更新 task list。", "維持原樣"),
+    ("What can you do?", "/info"), ("晚安", "晚安"),
 ])
 def test_social_turns_preserve_tasks_pending_context_and_receipts(store, monkeypatch, text, fragment):
     task = main.tasks.create("Keep this task")

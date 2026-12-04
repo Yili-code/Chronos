@@ -117,12 +117,12 @@ macOS/Linux 改用 `.venv/bin/python`。測試依模組選跑；外部服務多�
 - **本次檢查**（本機 Python 3.12.14／Node 24.14.0）：Chrome extension 48 項通過；文件檢查 31 份 Markdown、67 個本地連結、0 缺失。指定 Python 測試 `test_tasks`／`test_assignment_bridge`／`test_assignment_sync`／`test_assignment_scheduler` 以 `-x` 執行，28 passed 後 HTTP handoff 測試因 loopback socket `WinError 10013` 失敗，後續未跑完。預設暫存位置曾遇權限錯誤，改用 `--basetemp=.pytest-tmp/<新的專用目錄>`；包含 `test_task_timing` 的另一輪未完成而中止。Demo 首次遇暫存權限錯誤，改 TEMP/TMP 到 repo 後仍於 60 秒逾時，原因未定位。未執行全套 Python 測試，不能宣稱全綠；本次只新增摘要，未修程式或部署。
 
 
-## Chronos reply style (2026-10-23)
+## Chronos reply style (2026-12-04)
 
 - Apply the existing secretary voice to every new deterministic template, including clarification and review flows. Follow docs/reply-style.md: readable local time ranges, separate candidate lines, one necessary grouped question, brief before/after blocks, and no normal internal event IDs or raw ISO timestamps. Add output-contract tests; a prompt or memory preference alone does not enforce hard-coded replies.
 
-- Use restrained, formal, courteous English with a British butler sensibility. Address the user as Sir in acknowledgements and introductions, sparingly. Be calm, concise and precise; avoid emoji, exaggerated praise and repetitive service catchphrases.
-- Dry wit is optional and rare, suitable only for harmless situations. Never joke about failures, missed deadlines, uncertainty or destructive confirmations; never mock the user.
+- Use natural Traditional Chinese as used in Taiwan for replies, notifications, option labels, and statuses. Keep command menu names and descriptions in English. Preserve proper names, service names, and the owner's original content.
+- Prefer a brief paragraph for routine messages. Use question marks where helpful and reserve headings, bullets, and emphasis for details that benefit from structure.
 - Anticipate useful next steps only from verified information and actual capabilities. A proposal is not a completed action. Preserve explicit approval, uncertain delivery and no-change wording.
 - Prefer one compact acknowledgement per request. Batch creation groups task details and retains stable-ID edit buttons; individual approvals remain separate. Do not bind a multi-task card to one arbitrary task.
 - Use chronos/reply_voice.py for task acknowledgement presentation; update other owned templates at their source. Never rewrite task titles, quoted mail, study notes or user content to add personality. New user-facing templates must follow this policy, with output-contract tests where relevant.

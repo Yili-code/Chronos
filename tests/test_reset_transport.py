@@ -48,7 +48,7 @@ def test_reset_transport_still_rejects_oversized_or_invalid_provider_output(monk
     mock_provider(monkeypatch,lambda request:httpx.Response(200,json={
         'candidates':[{'content':{'parts':[{'text':json.dumps(result)}]}}]}))
     ai=ExternalAI(config())
-    with pytest.raises(AIError,match='invalid response'):
+    with pytest.raises(AIError,match='沒能讀懂 AI 回傳的內容'):
         asyncio.run(ai.parse_study_reset('reset study',[],[],None,NOW) if kind=='study' else
                     ai.parse_event_reset('meeting','reset meetings',[],None,NOW))
 
@@ -75,7 +75,7 @@ def test_reset_parsers_cross_real_shared_transport_without_subject_keyerror(monk
 def test_reset_transport_failure_becomes_aierror_not_http500(monkeypatch,kind):
     mock_provider(monkeypatch,lambda request:httpx.Response(400,json={'error':{'message':'invalid request'}}))
     ai=ExternalAI(config())
-    with pytest.raises(AIError,match='No (study|Calendar) arrangement was changed'):
+    with pytest.raises(AIError,match='(讀書安排|行事曆上的安排)沒有變更'):
         asyncio.run(ai.parse_study_reset('reset study',[],[],None,NOW) if kind=='study' else
                     ai.parse_event_reset('meeting','reset meetings',[],None,NOW))
 
@@ -83,5 +83,5 @@ def test_reset_transport_failure_becomes_aierror_not_http500(monkeypatch,kind):
 def test_new_subject_uses_safe_generic_error_copy(monkeypatch):
     mock_provider(monkeypatch,lambda request:httpx.Response(400,json={'error':{'message':'invalid request'}}))
     ai=ExternalAI(config())
-    with pytest.raises(AIError,match='Nothing was changed'):
+    with pytest.raises(AIError,match='這次沒有變更任何內容'):
         asyncio.run(ai._generate_output('test','synthetic',TaskOutput.model_json_schema(),TaskOutput,'new operation'))

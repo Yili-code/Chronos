@@ -291,7 +291,7 @@ async def prepare(app, text, *, update_id=None, chat_id=None, bound_task_id=None
             return lambda: agendas.STALE
 
     if intent.action == "acknowledge" and not intent.question:
-        return lambda: "Understood, Sir."
+        return lambda: "收到"
 
     instruction = intent.instruction or text
     if intent.action in {'study_reset','event_reset'} and request_date is not None and now.timestamp()-request_date>600:

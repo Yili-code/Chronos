@@ -39,7 +39,7 @@ async def free_slot_offer(db, calendar, settings, now=None):
     policy = db.get_task_action_state("learning:course-calendar-policy")
     slot = next_two_hours(now, busy, settings, policy)
     if slot is None:
-        return {"text": "No free two-hour slot in the next 7 days, excluding meals, classes and calendar events."}
+        return {"text": "接下來 7 天沒有連續 2 小時的空檔，已避開用餐、上課和行事曆上的安排"}
     start, end = slot
     return {"text": f"{display_date(start.date().isoformat())} · {start:%H:%M}–{end:%H:%M}",
             "free_slot": {"start": start.isoformat(), "end": end.isoformat(),
@@ -57,7 +57,7 @@ async def bounded_free_message(db, calendar, settings, start, end, now):
     start,end,now=[v.astimezone(settings.tz) for v in (start,end,now)]
     start=max(start,now)
     if start>=end:
-        return '指定的時間範圍已結束，沒有查詢其他日期。'
+        return '你指定的時段已結束，想查哪一天的空檔？'
     await calendar.verify_owner()
     busy=[*await calendar.busy(start,end),*reserved_windows(db)]
     policy=db.get_task_action_state('learning:course-calendar-policy')
@@ -69,7 +69,7 @@ async def bounded_free_message(db, calendar, settings, start, end, now):
             if a.second or a.microsecond:a=a.replace(second=0,microsecond=0)+timedelta(minutes=1)
             if b-a>=timedelta(minutes=1):gaps.append((a,b))
     total=sum(int((b-a).total_seconds()//60) for a,b in gaps)
-    lines=[f'{start:%m/%d %H:%M}–{end:%m/%d %H:%M} 的可用空檔：共 {total} 分鐘。',
-           f'以 {settings.learning_start_hour:02d}:00–{settings.learning_end_hour:02d}:00 為範圍，已扣除課程、課前準備、用餐及已保留時段。']
+    lines=[f'{start:%m/%d %H:%M}–{end:%m/%d %H:%M} 的空檔共 {total} 分鐘',
+           f'以 {settings.learning_start_hour:02d}:00–{settings.learning_end_hour:02d}:00 為範圍，已扣除課程、課前準備、用餐及已保留時段']
     lines.extend(f'{a:%m/%d %H:%M}–{b:%H:%M} · {int((b-a).total_seconds()//60)} 分鐘' for a,b in gaps)
     return '\n'.join(lines)

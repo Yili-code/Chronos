@@ -32,7 +32,7 @@ def test_agenda_delivery_deduplicates_and_waits_until_evening(store):
     send()
     assert bot.send_message.await_count == 1
     text = bot.send_message.await_args.args[1]
-    assert "10/20 (Tue)" in text and "17:00–18:30 · 90 minutes" in text
+    assert "10/20 (Tue)" in text and "17:00–18:30 · 90 分鐘" in text
     assert "&lt;Graphs&gt;" in text
     start, end = calendar.agenda.await_args.args
     assert start.isoformat() == "2026-10-20T00:00:00+08:00"
@@ -96,7 +96,7 @@ def test_empty_day_and_uncertain_send_do_not_duplicate(store):
         return asyncio.run(send_evening_agenda(store, calendar, bot, config, NOW))
     with pytest.raises(RuntimeError, match="uncertain"):
         send()
-    assert "No events scheduled" in bot.send_message.await_args.args[1]
+    assert "沒有行程安排" in bot.send_message.await_args.args[1]
     with pytest.raises(RuntimeError, match="inspection"):
         send()
     assert bot.send_message.await_count == 1
@@ -132,7 +132,7 @@ def test_all_day_overnight_and_long_agendas():
     all_day = {"summary": "Holiday", "start": {"date": "2026-10-20"}, "end": {"date": "2026-10-21"}}
     overnight = {**event(), "end": {"dateTime": "2026-10-21T00:30:00+08:00"}}
     text = "\n".join(render_agenda([all_day, overnight], day, NOW.tzinfo))
-    assert "All day · Holiday" in text
+    assert "全天 · Holiday" in text
     assert "10/21 00:30" in text
     assert all(len(p) < 4096 for p in render_agenda([event("x" * 500)] * 30, day, NOW.tzinfo))
 
@@ -153,8 +153,8 @@ def test_tomorrow_command_reads_full_day_without_consuming_evening_receipt(syste
     monkeypatch.setattr(main,'google_calendar',calendar)
     output=asyncio.run(main.prepare_message('/tomorrow'))()
     text=output['messages'][0]['text']
-    assert 'Tomorrow' in text and '\n\n' in text
-    assert text.index('All day')<text.index('17:00')
+    assert '明天' in text and '\n\n' in text
+    assert text.index('全天')<text.index('17:00')
     start,end=calendar.agenda.await_args.args
     assert start.hour==0 and end-start==timedelta(days=1)
     assert main.db.get_task_action_state('evening:agenda:'+start.date().isoformat()) is None
@@ -167,7 +167,7 @@ def test_tomorrow_command_reports_calendar_failure_without_false_empty_day(syste
     calendar=AsyncMock();calendar.verify_owner.side_effect=CalendarError('unavailable')
     monkeypatch.setattr(main,'google_calendar',calendar)
     reply=asyncio.run(main.prepare_message('/tomorrow'))()
-    assert 'unavailable' in reply and 'No events' not in reply
+    assert '沒能讀取明天的行程' in reply and '沒有行程安排' not in reply
 
 
 def test_today_command(system, monkeypatch):
@@ -186,13 +186,13 @@ def test_today_command(system, monkeypatch):
     before = datetime.now(main.settings.tz)
     output = asyncio.run(main.prepare_message("/TODAY@ChronosBot"))()
     after = datetime.now(main.settings.tz)
-    assert output["messages"][0]["text"].startswith("<b>Today · ")
+    assert output["messages"][0]["text"].startswith("<b>今天 · ")
     text = output["messages"][0]["text"]
     assert "10/20 17:00–10/20 18:30 · #ISPM\nStudy graphs" in text
     assert "10/20 17:00–10/20 18:30\nPersonal event" in text
     assert "10/20 17:00–10/20 18:30\nInvalid task reference" in text
     assert "<invalid>" not in text
-    assert "minutes" not in text and f"({linked['id']})" not in text
+    assert "分鐘" not in text and f"({linked['id']})" not in text
     start, end = calendar.agenda.await_args.args
     assert start.date() == datetime.now(main.settings.tz).date()
     assert before <= start <= after
@@ -200,7 +200,7 @@ def test_today_command(system, monkeypatch):
     main.ai.parse.assert_not_awaited()
 
 
-@pytest.mark.parametrize("outcome,marker", [("done", "✓ Finished"), ("partial", "◐ Incomplete"), ("skipped", "− Skipped"), (None, "◇ Awaiting")])
+@pytest.mark.parametrize("outcome,marker", [("done", "✓ 已完成"), ("partial", "◐ 做了一部分"), ("skipped", "− 已略過"), (None, "◇ 還沒回報")])
 def test_agenda_progress_markers(outcome, marker):
     from unittest.mock import Mock
     db = Mock()
@@ -218,7 +218,7 @@ def test_future_and_untracked_events_have_no_awaiting_marker():
     db.get_task_action_state.return_value = {}
     item = {**event(), "extendedProperties": {"private": {"chronosToken": "future"}}}
     text = "\n".join(render_agenda([item, event()], NOW.date(), NOW.tzinfo, db=db, now=NOW))
-    assert "Awaiting" not in text
+    assert "還沒回報" not in text
 
 
 def test_completed_task_resolves_current_awaiting_without_inventing_feedback(store):
@@ -230,10 +230,10 @@ def test_completed_task_resolves_current_awaiting_without_inventing_feedback(sto
     item = {**event(task['title']), 'extendedProperties': {'private': {
         'chronosTask': str(task['id']), 'chronosToken': state['token']}}}
     now = NOW + timedelta(days=2)
-    assert 'Awaiting' in '\n'.join(render_agenda([item], now.date(), NOW.tzinfo, db=store, now=now))
+    assert '還沒回報' in '\n'.join(render_agenda([item], now.date(), NOW.tzinfo, db=store, now=now))
     store.complete_task(task['id'], now)
     text = '\n'.join(render_agenda([item], now.date(), NOW.tzinfo, db=store, now=now))
-    assert '✓ Finished' in text and 'Awaiting' not in text
+    assert '✓ 已完成' in text and '還沒回報' not in text
     assert store.get_task(task['id'])['status'] == 'done'
     assert store.get_task(9999999) is None
     assert store.get_task_action_state(key) == state
@@ -250,11 +250,11 @@ def test_completed_task_preserves_prior_session_outcome_and_token_boundary(store
     item = {**event(), 'extendedProperties': {'private': props}}
     now = NOW + timedelta(days=2)
     text = '\n'.join(render_agenda([item], now.date(), NOW.tzinfo, db=store, now=now))
-    assert 'Awaiting' in text and 'Finished' not in text
+    assert '還沒回報' in text and '已完成' not in text
     store.mutate_task_action_state('learning:history:prior-session',
         lambda old: {'feedback': {'outcome': 'partial', 'actual_minutes': 135}})
     text = '\n'.join(render_agenda([item], now.date(), NOW.tzinfo, db=store, now=now))
-    assert 'Incomplete' in text and 'Finished' not in text
+    assert '做了一部分' in text and '已完成' not in text
 
 
 @pytest.mark.parametrize("clock", ["2026-10-24T14:30:00+08:00", "2026-10-24T15:59:59+00:00", "2026-10-23T16:00:00+00:00"])
@@ -277,7 +277,7 @@ def test_today_reads_only_remaining_local_day(clock):
     assert params["timeMin"] == local_now.isoformat()
     midnight = datetime.combine(local_now.date() + timedelta(days=1), datetime.min.time(), config.tz)
     assert params["timeMax"] == midnight.isoformat()
-    assert "Ongoing" in text and "All day · All-day item" in text
+    assert "Ongoing" in text and "全天 · All-day item" in text
     calendar.verify_owner.assert_awaited_once()
 
 
@@ -288,7 +288,7 @@ def test_today_remaining_day_can_be_empty():
     calendar = AsyncMock()
     calendar.agenda.return_value = []
     text = "\n".join(asyncio.run(tomorrow_agenda(calendar, config, NOW, day_offset=0)))
-    assert "Today" in text and "No events scheduled." in text
+    assert "今天" in text and "沒有行程安排" in text
     assert calendar.agenda.await_args.args == (NOW, NOW.replace(hour=0) + timedelta(days=1))
 
 
@@ -310,7 +310,7 @@ def test_today_two_line_format_shows_only_available_hashtags(store):
     ]
     parts = asyncio.run(tomorrow_agenda(calendar, config, datetime.fromisoformat("2026-10-24T17:33:00+08:00"),
                                         day_offset=0, db=store))
-    assert parts == ["<b>Today · 10/24 (Sat)</b>\n\n"
+    assert parts == ["<b>今天 · 10/24 (Sat)</b>\n\n"
                      "18:00–19:00 · #DB &amp; Core\nStudy ISPM Chapter 2\n\n"
                      "19:05–21:05\nCodeforces Round 1129"]
 
@@ -319,7 +319,7 @@ def test_compact_agenda_escapes_titles_and_keeps_continuations_compact():
     item = event("<Graphs>\nsecond line " + "x" * 450)
     parts = render_agenda([item] * 20, NOW.date() + timedelta(days=1), NOW.tzinfo, compact=True)
     assert len(parts) > 1 and all(len(part) < 4096 for part in parts)
-    assert all("&lt;Graphs&gt; second line" in part and "minutes" not in part for part in parts)
+    assert all("&lt;Graphs&gt; second line" in part and "分鐘" not in part for part in parts)
     assert all("\n\n17:00" in part and "\n17:00" in part for part in parts)
 
 
@@ -334,9 +334,9 @@ def test_window_agenda_matches_today_two_line_layout(store):
     begin = datetime.fromisoformat("2026-10-20T12:00:00+08:00")
     end = begin.replace(hour=19)
     assert render_window_agenda([item], begin, end, NOW.tzinfo, store) == [
-        "<b>10/20 12:00–10/20 19:00</b>\n\n17:00–18:30 · #Algo &amp; DS\nGraphs &amp; trees\n✓ Finished"]
+        "<b>10/20 12:00–10/20 19:00</b>\n\n17:00–18:30 · #Algo &amp; DS\nGraphs &amp; trees\n✓ 已完成"]
     assert render_window_agenda([], begin, end, NOW.tzinfo) == [
-        "<b>10/20 12:00–10/20 19:00</b>\n\nNo events scheduled."]
+        "<b>10/20 12:00–10/20 19:00</b>\n\n沒有行程安排"]
 
 
 def test_window_agenda_untagged_events_keep_spacing_and_continuations():
@@ -346,7 +346,7 @@ def test_window_agenda_untagged_events_keep_spacing_and_continuations():
     parts = render_window_agenda([event("<Graphs> " + "x" * 450)] * 20, begin, begin.replace(hour=19), NOW.tzinfo)
     assert len(parts) > 1
     assert all(part.startswith("<b>10/20 12:00–10/20 19:00</b>") for part in parts)
-    assert all("17:00–18:30\n&lt;Graphs&gt;" in part and "minutes" not in part for part in parts)
+    assert all("17:00–18:30\n&lt;Graphs&gt;" in part and "分鐘" not in part for part in parts)
     assert all(len(part) < 4096 for part in parts)
 
 def test_legacy_agenda_duplicate_pages_are_expired_once(store):

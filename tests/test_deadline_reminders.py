@@ -42,7 +42,7 @@ def test_two_stages_deduplicate_and_overdue_stops(store):
     store.create_task("<Report>", NOW + timedelta(hours=24), None, NOW, {})
     telegram = bot()
     assert send(store, telegram) == {"sent": 1}
-    assert "Due 10/17 (Sat) 12:00" in telegram.send_message.call_args.args[1]
+    assert "期限是 10/17 (Sat) 12:00" in telegram.send_message.call_args.args[1]
     assert send(store, telegram) == {"sent": 0}
     assert send(store, telegram, NOW + timedelta(hours=23)) == {"sent": 1}
     assert send(store, telegram, NOW + timedelta(hours=23, minutes=5)) == {"sent": 0}
@@ -57,8 +57,8 @@ def test_reminder_offers_edit_and_deadline_aware_study_plan(store):
     assert send(store, telegram) == {"sent": 1}
     buttons = telegram.send_message.call_args.kwargs["reply_markup"]["inline_keyboard"][0]
     assert buttons == [
-        {"text": "Edit task", "callback_data": f"task:edit:{task['id']}"},
-        {"text": "Plan tasks", "callback_data": f"task:plan:{task['id']}"},
+        {"text": "修改任務", "callback_data": f"task:edit:{task['id']}"},
+        {"text": "安排時段", "callback_data": f"task:plan:{task['id']}"},
     ]
 
 
@@ -68,7 +68,7 @@ def test_late_start_sends_only_relevant_stage_and_skips_non_deadlines(store):
     store.create_task("Soon", NOW + timedelta(minutes=30), None, NOW, {})
     telegram = bot()
     assert send(store, telegram) == {"sent": 1}
-    assert "Due 10/16 (Fri) 12:30 · within 1 hour" in telegram.send_message.call_args.args[1]
+    assert "期限是 10/16 (Fri) 12:30，剩 1 小時以內" in telegram.send_message.call_args.args[1]
     assert send(store, telegram) == {"sent": 0}
 
 
@@ -78,9 +78,9 @@ def test_date_only_has_no_invented_cutoff(store):
     assert send(store, telegram, NOW.replace(hour=8, minute=59)) == {"sent": 0}
     assert send(store, telegram, NOW.replace(hour=9)) == {"sent": 1}
     assert send(store, telegram, NOW + timedelta(days=1, hours=-3)) == {"sent": 1}
-    assert "time unspecified" in telegram.send_message.call_args.args[1]
-    assert "Due 10/17 (Sat) · time unspecified" in telegram.send_message.call_args.args[1]
-    assert telegram.send_message.call_args.args[1].count("Due 10/17 (Sat) · time unspecified") == 1
+    assert "還沒指定幾點" in telegram.send_message.call_args.args[1]
+    assert "期限是 10/17 (Sat)，還沒指定幾點" in telegram.send_message.call_args.args[1]
+    assert telegram.send_message.call_args.args[1].count("期限是 10/17 (Sat)，還沒指定幾點") == 1
     assert send(store, telegram, NOW + timedelta(days=2)) == {"sent": 0}
 
 

@@ -73,17 +73,16 @@ async def send_deadline_reminders(db, telegram, settings, *, now=None):
             continue
         due_text = display_time(value, settings.tz)
         if len(value) == 10:
-            due_text += " · time unspecified"
-        deadline_line = f"Due {due_text}"
+            due_text += "，還沒指定幾點"
+        deadline_line = f"期限是 {due_text}"
         if stage[0] == "hour":
-            deadline_line += " · within 1 hour"
-        text = (f"<b>A deadline for your attention, Sir.</b>\n{escape(deadline_line)}\n\n"
-                f"<b>{escape(current['title'][:1500])}</b>")
+            deadline_line += "，剩 1 小時以內"
+        text = f"提醒你一下，「{escape(current['title'][:1500])}」的{escape(deadline_line)}"
         try:
             result = await telegram.send_message(settings.telegram_chat_id, text, parse_mode="HTML", requires_response=False,
                 reply_markup={"inline_keyboard": [[
-                    {"text": "Edit task", "callback_data": f"task:edit:{task['id']}"},
-                    {"text": "Plan tasks", "callback_data": f"task:plan:{task['id']}"},
+                    {"text": "修改任務", "callback_data": f"task:edit:{task['id']}"},
+                    {"text": "安排時段", "callback_data": f"task:plan:{task['id']}"},
                 ]]})
         except TelegramError:
             db.mutate_task_action_state(key, lambda old: {**old, "status": "uncertain"})
