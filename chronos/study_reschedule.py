@@ -35,6 +35,50 @@ def success_reply(pending):
     return '\n'.join(filter(None, lines))
 
 
+async def cancel_booking(planner, task, state, now):
+    if (state.get("reset_remaining_sessions") or state.get("unplanned_minutes")
+            or state.get("pending_reschedule") or state.get("timeout_move")
+            or datetime.fromisoformat(state["start"]) <= now):
+        return "這項安排包含多個時段、正在核對，或已經開始。請先確認要取消的行事曆時段。"
+    claim = uuid4().hex
+    db = planner.db
+    lease = db.mutate_task_action_state("learning:tick", lambda old: {
+        "claim": claim, "until": (now + timedelta(minutes=10)).isoformat()
+    } if not old or old["until"] <= now.isoformat() else old)
+    if lease["claim"] != claim:
+        return "另一項排程正在處理，請稍後再試。"
+    try:
+        if planner.get(task["id"]) != state:
+            return "安排已變更，請查看最新時段。"
+        await planner.calendar.verify_owner()
+        event = await planner.calendar.event(state["event_id"])
+        if event and event.get("status") != "cancelled":
+            props = event.get("extendedProperties", {}).get("private", {})
+            if (event.get("id") != state["event_id"] or not owned_single_event(event, planner.settings)
+                    or not event.get("etag") or props.get("chronosToken") != state["token"]
+                    or props.get("chronosTask") != str(task["id"])
+                    or bounds(event, planner.settings.tz) != tuple(datetime.fromisoformat(state[k]) for k in ("start", "end"))):
+                return "Calendar 上的安排已變更或涉及其他人，請核對後再取消。"
+            await planner.calendar.delete_event(state["event_id"], event["etag"])
+
+        def release_booking():
+            current = planner.get(task["id"])
+            day_key = "learning:day:" + datetime.fromisoformat(state["start"]).astimezone(planner.settings.tz).date().isoformat()
+            budget = db.get_task_action_state(day_key) or {}
+            if current != state:
+                return False
+            db._save_task_action_state(day_key, {key: value for key, value in budget.items() if key != state["token"]})
+            db._save_task_action_state(f"learning:task:{task['id']}", {**state, "status": "cancelled"})
+            return True
+
+        if not db._run_task_action(release_booking):
+            return "已核對 Calendar 取消結果，但任務排程紀錄另有變更。請查看 /plan。"
+        return f"已取消「{task['title']}」的預約時段，任務仍待完成。"
+    finally:
+        db.mutate_task_action_state("learning:tick", lambda old:
+            {**old, "until": now.isoformat()} if old and old.get("claim") == claim else old)
+
+
 def drift_review(planner, task_id, state, task, saved, live, event, minutes, now):
     review_id = uuid4().hex
     start, end = live[0], live[0] + timedelta(minutes=minutes)

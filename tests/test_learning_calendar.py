@@ -1981,7 +1981,10 @@ def test_requested_window_survives_queue_restart_without_outside_fallback(setup,
     if occupied:
         assert state['status'] == 'no_slot'
         assert 'calendar_moves' not in state
-        assert 'within' in planner.proposal_content(task, state)[0]
+        text = planner.proposal_content(task, state)[0]
+        from chronos.learning_calendar import display_time
+        assert '已查詢' in text
+        assert all(display_time(point.isoformat(), planner.settings.tz) in text for point in (begin, stop))
     else:
         assert state['status'] == 'proposed'
         assert begin <= datetime.fromisoformat(state['start']) < datetime.fromisoformat(state['end']) <= stop
@@ -2161,7 +2164,7 @@ def test_question_feedback_webhook_preserves_duration_and_deduplicates(system, s
 @pytest.mark.parametrize('setup', ['sqlite', 'firestore'], indirect=True)
 @pytest.mark.parametrize(('reply_id', 'text', 'expected'), [
     (50, '我已經完成這個任務了', '標成完成了'),
-    (50, '我已完成部分', '請用卡片按鈕'),
+    (50, '我已完成部分', '沒有保存排程時長'),
     (49, '我已經完成這個任務了', '這張卡片目前無法辨識'),
 ])
 def test_no_slot_card_reply_uses_exact_task_binding(system, setup, monkeypatch, reply_id, text, expected):
@@ -2169,6 +2172,7 @@ def test_no_slot_card_reply_uses_exact_task_binding(system, setup, monkeypatch, 
     from chronos.tasks import TaskService
 
     client, _, bot, config = system
+    bot.send_message.return_value = {"ok": True, "result": {"message_id": 80}}
     planner, task, calendar, _ = setup
     config.enable_learning_calendar = True
     monkeypatch.setattr(main, 'db', planner.db)
@@ -2198,3 +2202,126 @@ def test_no_slot_card_reply_uses_exact_task_binding(system, setup, monkeypatch, 
         assert {entry['id'] for entry in planner.db.list_open_tasks()} == {task['id'], other['id']}
     calendar.insert.assert_not_awaited()
     calendar.patch.assert_not_awaited()
+
+
+@pytest.mark.parametrize("setup", ["sqlite", "firestore"], indirect=True)
+@pytest.mark.parametrize("action", ["split", "resize", "conflict", "deadline", "daily_limit"])
+def test_no_slot_dialogue_checks_and_applies_owner_choice(setup, action):
+    from chronos.ai import ScheduleEditOutput
+    from chronos.schedule_dialogue import reply
+    from chronos.task_actions import task_fields
+
+    planner, task, calendar, _ = setup
+    start, end = NOW.replace(hour=13), NOW.replace(hour=15)
+    search_end = NOW.replace(hour=17)
+    planner.db.mutate_task_action_state("learning:proposal-queue", lambda _: {"active_task_id": task["id"]})
+    if action == "deadline":
+        planner.db.edit_task(task["id"], task["title"], end - timedelta(minutes=30), task["project"], {})
+        task = planner.db.get_task(task["id"])
+    if action == "daily_limit":
+        planner.settings.learning_daily_minutes = 100
+    state = {"token": "a" * 32, "status": "no_slot", "minutes": 180, "message_id": 50,
+             "snapshot": task_fields(task), "availability_search": {
+                 "start": start.isoformat(), "end": search_end.isoformat(), "scope": "requested_window"}}
+    planner.update(task["id"], lambda _: state)
+    calendar.agenda.return_value = []
+    events = {}
+    calendar.event.side_effect = events.get
+
+    async def insert(body):
+        events[body["id"]] = body
+        return body
+
+    calendar.insert.side_effect = insert
+    busy = [(end, end + timedelta(minutes=30))]
+    if action == "conflict":
+        busy = [(start + timedelta(hours=1), end)]
+    calendar.busy.return_value = busy
+    planner.ai = AsyncMock()
+    planner.ai.parse_schedule_edit.return_value = ScheduleEditOutput(
+        actionable=True, operation="explain", timing="window", start=start.isoformat(),
+        window_end=end.isoformat(), minutes=None, progress_note="")
+    context = planner.active_proposal_reply(50)
+    explanation = asyncio.run(reply(planner, context, "為什麼不排在當天 13:00 到 15:00？", NOW, 1))
+    message = explanation["messages"][0]
+    calendar.insert.assert_not_awaited()
+    assert planner.get(task["id"]) == state
+    assert planner.ai.parse_schedule_edit.await_args.args[2]["availability_search"] == state["availability_search"]
+    if action in {"conflict", "deadline", "daily_limit"}:
+        assert {"conflict": "Calendar 既有行程", "deadline": "截止時間",
+                "daily_limit": "工作量上限"}[action] in message["text"]
+        assert "first" not in message["learning_dialogue"]
+        return
+    assert "只有 120 分鐘" in message["text"] and "其餘 60 分鐘另排" in message["text"]
+    followup = message["learning_dialogue"]
+    if action == "resize":
+        planner.ai.parse_schedule_edit.return_value = ScheduleEditOutput(
+            actionable=True, timing="exact", start=start.isoformat(), minutes=120, progress_note="")
+        instruction = "不用三小時，改成兩小時就好，直接排在下午一點"
+    else:
+        instruction = "好，剩下的一小時你幫我找時間"
+    asyncio.run(reply(planner, followup, instruction, NOW, 2))
+    booked = planner.get(task["id"])
+    assert booked["status"] == "scheduled"
+    assert booked["start"] == start.isoformat() and booked["minutes"] == 120
+    assert calendar.insert.await_count == (1 if action == "resize" else 2)
+    if action == "resize":
+        assert planner.db.get_task(task["id"])["timing"]["estimated_minutes"] == 120
+    else:
+        assert sum(s["minutes"] for s in booked["reset_remaining_sessions"]) == 60
+        assert planner.ai.parse_schedule_edit.await_count == 1
+    asyncio.run(reply(planner, followup, instruction, NOW, 2))
+    assert calendar.insert.await_count == (1 if action == "resize" else 2)
+    assert len(planner.db.list_open_tasks()) == 1
+    calendar.patch.assert_not_awaited()
+
+
+def test_telegram_continues_split_from_explanation_without_repeating_task(system, monkeypatch):
+    from chronos.ai import ScheduleEditOutput
+    from chronos.task_actions import task_fields
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz)
+
+    client, tasks, bot, settings = system
+    settings.enable_learning_calendar = True
+    monkeypatch.setattr(main, "datetime", Clock)
+    calendar = AsyncMock()
+    start, end = NOW.replace(hour=13), NOW.replace(hour=15)
+    calendar.busy.return_value = [(end, end + timedelta(minutes=30))]
+    calendar.agenda.return_value = []
+    events = {}
+    calendar.event.side_effect = events.get
+
+    async def insert(body):
+        events[body["id"]] = body
+        return body
+
+    calendar.insert.side_effect = insert
+    monkeypatch.setattr(main, "google_calendar", calendar)
+    parser = AsyncMock()
+    parser.parse_schedule_edit.return_value = ScheduleEditOutput(actionable=True, operation="explain",
+        timing="window", start=start.isoformat(), window_end=end.isoformat(), minutes=None, progress_note="")
+    monkeypatch.setattr(main, "ai", parser)
+    bot.send_message.side_effect = [{"ok": True, "result": {"message_id": i}} for i in (80, 81)]
+    task = tasks.create("Write project outline")
+    planner = main.learning_calendar()
+    planner.update(task["id"], lambda _: {"token": "a" * 32, "status": "no_slot",
+        "minutes": 180, "message_id": 50, "snapshot": task_fields(task), "availability_search": {
+            "start": start.isoformat(), "end": NOW.replace(hour=17).isoformat(), "scope": "requested_window"}})
+    main.db.mutate_task_action_state("learning:proposal-queue", lambda _: {"active_task_id": task["id"]})
+    headers = {"X-Telegram-Bot-Api-Secret-Token": "test-hook"}
+    question = {"update_id": 200, "message": {"message_id": 201, "chat": {"id": 123},
+        "text": "為什麼不排在那天的 13:00 到 15:00", "reply_to_message": {"message_id": 50}}}
+    continuation = {"update_id": 202, "message": {"message_id": 203, "chat": {"id": 123},
+        "text": "好，剩下的一小時你幫我找時間"}}
+    assert client.post("/telegram/webhook", json=question, headers=headers).status_code == 200
+    assert "只有 120 分鐘" in bot.send_message.await_args.args[1]
+    calendar.insert.assert_not_awaited()
+    for _ in range(2):
+        assert client.post("/telegram/webhook", json=continuation, headers=headers).status_code == 200
+    assert "已安排分次完成" in bot.send_message.await_args.args[1]
+    assert calendar.insert.await_count == 2 and bot.send_message.await_count == 2
+    assert [t["id"] for t in tasks.list_open()] == [task["id"]]

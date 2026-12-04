@@ -146,18 +146,15 @@ class LearningCalendar:
     def get(self, task_id):
         return self.db.get_task_action_state(f"learning:task:{task_id}")
 
-    def active_proposal_reply(self, message_id, text):
+    def active_proposal_reply(self, message_id):
         queue = self.db.get_task_action_state("learning:proposal-queue") or {}
         task_id = queue.get("active_task_id")
         state = self.get(task_id) if task_id is not None else None
-        if (not state or state.get("message_id") != message_id
-                or state.get("status") not in {"proposed", "editing", "no_slot"}):
+        if (message_id is None or not state or message_id not in
+                (state.get("message_id"), state.get("edit_message_id"))
+                or state.get("status") not in {"proposed", "editing", "no_slot", "creating"}):
             return None
-        if not is_completion_reply(text):
-            return lambda: "這是工作時段規劃卡。請用卡片按鈕調整安排，或回覆「已完成」結束這項任務。"
-        return lambda: self.complete_unbooked(
-            {"id": task_id, "title": state["snapshot"]["title"]}, state, datetime.now(self.settings.tz)
-        )
+        return {"task_id": task_id, "token": state["token"]}
 
     def update(self, task_id, transition):
         return self.db.mutate_task_action_state(f"learning:task:{task_id}", transition)
@@ -335,6 +332,10 @@ class LearningCalendar:
                 old or {'task_id': task_id, 'token': state['token']})
             self.db.bind_task_message(self.settings.telegram_chat_id, message_id, task_id)
         if kind == "proposal":
+            if isinstance(payload.get("message_id"), int):
+                from .schedule_dialogue import bind
+                bind(self, self.settings.telegram_chat_id, payload["message_id"],
+                     {"task_id": task_id, "token": state["token"]}, now or datetime.now(self.settings.tz))
             self.retire(*state.get("retire_on_send", []))
 
     def buttons(self, task_id, state, values):
@@ -442,6 +443,21 @@ class LearningCalendar:
             if slot:
                 plan.update(start=slot[0].isoformat(), end=slot[1].isoformat())
             else:
+                from .schedule_dialogue import Availability
+                search_begin, search_end = (datetime.fromisoformat(plan["availability_search"][k]) for k in ("start", "end"))
+                if search_end > max(now, search_begin):
+                    search = max(now, search_begin), search_end
+                    availability = Availability(self, task, now, search, busy)
+                    _, missing = availability.split(search, minutes)
+                    plan["availability_failure"] = {
+                        "reason": ("可用時間分散，找不到足夠長的連續空檔" if not missing else
+                                   availability.search_reason(search, minutes)),
+                        "split_minutes": minutes - missing,
+                    }
+                else:
+                    plan["availability_failure"] = {
+                        "reason": "原搜尋範圍已過或已到任務截止時間", "split_minutes": 0,
+                    }
                 # A deadline-triggered plan may need to displace a movable,
                 # owner-only activity.  Reflow remains a preview: no Calendar
                 # write happens until the owner confirms the full arrangement.
@@ -467,19 +483,27 @@ class LearningCalendar:
     def proposal_content(self, task, state):
         if state["status"] == "no_slot":
             search = state.get('availability_search')
+            failure = state.get("availability_failure")
+            scope = ""
             if search:
-                scope = (f"within {display_time(search['start'], self.settings.tz)}–{display_time(search['end'], self.settings.tz)}"
-                    if search['scope'] == 'requested_window' else
-                    'before the task deadline' if search['scope'] == 'deadline' else 'in the next 7 days')
-                detail = (f"No continuous {state['minutes']}-minute block fits {scope} within your working hours, "
-                    "current commitments and daily workload limit. Try another duration or planning window.")
+                scope = (f"已查詢 {display_time(search['start'], self.settings.tz)} 至 {display_time(search['end'], self.settings.tz)}。"
+                         if search["scope"] == "requested_window" else
+                         "已查詢任務截止前的時段。" if search["scope"] == "deadline" else "已查詢未來 7 天。")
+                detail = f"找不到符合現有安排的連續 {state['minutes']} 分鐘。"
             else:
-                detail = '原先的時段已經不能用了，可以按「再找時段」'
-            text = (f"我沒找到合適的時段\n{escape(task['title'])}\n" + detail)
+                detail = "原安排已無可用時段。"
+            if failure:
+                detail = f"預計 {state['minutes']} 分鐘，{failure['reason']}。"
+                if failure["split_minutes"] == state["minutes"]:
+                    detail += "\n目前有足夠的分散空檔。你可以回覆「分次完成」。"
+                elif failure["split_minutes"] > 0:
+                    detail += f"\n目前可先安排 {failure['split_minutes']} 分鐘，其餘待排。"
+            text = (f"我沒找到合適的時段\n{escape(task['title'])}\n{scope}{detail}"
+                    "\n可以直接回覆日期、時間或新的預估時長。")
             if state.get('nightly_invalid_reasons'):
                 text += '\n' + self.allocation_explanation(state)
             buttons = self.buttons(task["id"], state, [("retry", "再找時段"), ("postpone", "先暫緩")])
-            if search and state["minutes"] >= 30:
+            if search and state["minutes"] >= 30 and (not failure or failure["split_minutes"]):
                 buttons = self.buttons(task["id"], state, [("split", "分次完成")]) + buttons
         else:
             end = datetime.fromisoformat(state["end"]).astimezone(self.settings.tz)
@@ -572,7 +596,8 @@ class LearningCalendar:
 
     async def book(self, task, state, now):
         """Reconcile a deterministic event ID before retrying a calendar insertion."""
-        failure_status = "needs_replan" if state.get("exact_slot") or state.get("owner_window") else "queued"
+        dialogue = state.get("dialogue_update") is not None
+        failure_status = "no_slot" if dialogue else "needs_replan" if state.get("exact_slot") or state.get("owner_window") else "queued"
         event_id = sha256(f"chronos:{task['id']}:{state['token']}".encode()).hexdigest()
         await self.calendar.verify_owner()
         event = await self.calendar.event(event_id)
@@ -589,6 +614,15 @@ class LearningCalendar:
                 self.update(task["id"], lambda old: {**old, "status": failure_status})
                 return "The task or proposed time changed. A fresh execution plan will require approval."
             start, end = (datetime.fromisoformat(state[key]) for key in ("start", "end"))
+            if dialogue:
+                from .schedule_dialogue import Availability
+                live = self.db.get_task(task["id"])
+                availability = await Availability.read(self, task, now, (start, end))
+                if (not live or live["status"] != "open" or task_fields(live) != state["snapshot"]
+                        or availability.find((start, end), state["minutes"], exact=True) != (start, end)):
+                    self.update(task["id"], lambda old: {**old, "status": "no_slot",
+                        "delivery": "proposal_sent"} if old == state else old)
+                    return "指定時段或任務剛有變動，尚未加入 Calendar。可以直接提出其他時段。"
             if state.get('duration_source') == 'nightly_ai':
                 from .nightly_planning import slot_allowed
                 current_busy = await self.calendar.busy(start, end)
@@ -645,10 +679,19 @@ class LearningCalendar:
             day_key = "learning:day:" + datetime.fromisoformat(state["start"]).date().isoformat()
             budget = self.db.get_task_action_state(day_key) or {}
             queue = self.db.get_task_action_state("learning:proposal-queue") or {}
+            snapshot = state["snapshot"]
+            if state.get("owner_estimate") is not None:
+                live = self.db.get_task(task["id"])
+                if live and live["status"] == "open" and task_fields(live) == snapshot:
+                    timing = {**(live.get("timing") or {}), "estimated_minutes": state["owner_estimate"]}
+                    snapshot = task_fields({**live, "timing": timing})
+                    self.db._write_task_action(task["id"], {
+                        "task": snapshot, "assignments": {}, "aliases": {}
+                    }, {})
             self.db._save_task_action_state(day_key, {**budget, state["token"]: state["minutes"]})
             self.db._save_task_action_state(f"learning:task:{task['id']}", {
                 **{key: value for key, value in current.items() if key not in {"recovery_booking", "recovery_claim"}},
-                "status": "scheduled", "event_id": event_id, "event_url": event.get("htmlLink", ""),
+                "status": "scheduled", "event_id": event_id, "event_url": event.get("htmlLink", ""), "snapshot": snapshot,
                 **({"delivery": "scheduled_sent" if state.get('exact_slot') else "scheduled_pending"}
                    if state.get("auto_accepted") or state.get("recovery_booking") else {})})
             self.db._save_task_action_state("learning:proposal-queue", {**queue,
@@ -841,9 +884,11 @@ class LearningCalendar:
             self.db.mutate_task_action_state("learning:tick", lambda old: {**old, "until": now.isoformat()}
                 if old["claim"] == claim else old)
 
-    async def _revise(self, task_id, token, instruction, now, allow_late=False, calendar_moves=None):
+    async def _revise(self, task_id, token, instruction, now, allow_late=False, calendar_moves=None,
+                      dialogue_update=None, owner_estimate=None):
         state = self.get(task_id)
-        if not state or state.get("token") != token or state["status"] not in {"proposed", "editing"}:
+        editable = {"proposed", "editing", "no_slot"}
+        if not state or state.get("token") != token or state["status"] not in editable:
             return "This execution plan has already been handled. Use /plan."
         task = next((t for t in self.db.list_open_tasks() if t["id"] == task_id), None)
         if not task:
@@ -933,6 +978,8 @@ class LearningCalendar:
                 break
             displaced.add(other_id)
             pending_load -= (stop-begin).total_seconds()/60
+        if dialogue_update is not None and displaced:
+            return "這個時段與其他待確認的安排衝突。請指定其他時段。"
         if end > normal_stop and not allow_late:
             pending = {"snapshot": task_fields(task), "instruction": f"{start:%Y-%m-%d %H:%M} {minutes}",
                        "expires_at": (now + timedelta(minutes=15)).isoformat()}
@@ -951,17 +998,26 @@ class LearningCalendar:
             revised["calendar_moves"] = calendar_moves
         revised.pop("pending_late", None)
         revised.pop("late_window", None)
+        revised.pop("split_draft", None)
+        if dialogue_update is not None:
+            revised.update(status="creating", exact_slot=True, dialogue_update=dialogue_update,
+                           dialogue_token=token, owner_estimate=owner_estimate)
+            for key in ("owner_window", "nightly_slot", "auto_accepted"):
+                revised.pop(key, None)
         if end > normal_stop and allow_late:
             revised["late_window"] = {"start": start.isoformat(), "end": end.isoformat()}
-        revised.pop("message_id", None)
-        revised.pop("edit_message_id", None)
+        if dialogue_update is None:
+            revised.pop("message_id", None)
+            revised.pop("edit_message_id", None)
         def signature(value):
             return tuple((value or {}).get(key) for key in ("status", "token", "start", "end", "minutes"))
         def save():
             current = self.get(task_id)
             fresh = {other_id: self.get(other_id) for other_id in others}
             live_budget = sum((self.db.get_task_action_state("learning:day:" + day) or {}).values())
-            if (not current or current.get("token") != token or current["status"] not in {"proposed", "editing"}
+            live_task = self.db.get_task(task_id)
+            if (current != state or not live_task or live_task.get("status") != "open"
+                    or task_fields(live_task) != task_fields(task)
                     or live_budget != original_budget or any(signature(fresh[k]) != signature(v) for k,v in others.items())):
                 return False
             self.db._save_task_action_state(f"learning:task:{task_id}", revised)
@@ -971,6 +1027,8 @@ class LearningCalendar:
             return True
         if not self.db._run_task_action(save):
             return "Another execution plan or booking changed while editing. Choose the adjustment again."
+        if dialogue_update is not None:
+            return await self.book(task, revised, now)
         if self.settings.learning_auto_accept:
             return "時段更新了，我會接著安排並回報結果，有例外再請你確認"
         return ("時段更新了，合適的話就按「確認安排」"

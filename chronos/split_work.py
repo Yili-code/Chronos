@@ -14,7 +14,7 @@ from .task_actions import task_fields
 MIN_BLOCK = 15
 
 
-def allocate(task, now, window, busy, settings, minutes, budgets, policy):
+def allocate(task, now, window, busy, settings, minutes, budgets, policy, *, block_limit=180):
     """Fill early openings while retaining enough minutes for a final block."""
     blocks = []
     remaining = minutes
@@ -24,7 +24,7 @@ def allocate(task, now, window, busy, settings, minutes, budgets, policy):
         if not first:
             break
         start, stop = first
-        for length in range(remaining, MIN_BLOCK - 1, -1):
+        for length in range(min(remaining, block_limit), MIN_BLOCK - 1, -1):
             if 0 < remaining - length < MIN_BLOCK:
                 continue
             end = start + timedelta(minutes=length)
@@ -46,7 +46,7 @@ def card(planner, task, state, text, actions):
     return {"messages": [{"text": text, "parse_mode": "HTML",
                           "reply_markup": {"inline_keyboard": [[button] for button in buttons]},
                           "learning_proposal": {"task_id": task["id"], "token": state["token"],
-                                                "status": "no_slot"}}]}
+                                                "status": state["status"]}}]}
 
 
 def block_lines(sessions):
@@ -62,22 +62,40 @@ def budgets_for(db, begin, end):
             for offset in range((end.date() - begin.date()).days + 1)]
     return {day: sum((db.get_task_action_state("learning:day:" + day) or {}).values()) for day in days}
 
+def reservations(planner, task_id):
+    from .nightly_planning import state_window
 
-async def preview(planner, task, state, now):
+    windows = []
+    for task in planner.db.list_open_tasks():
+        other = planner.get(task["id"]) if task["id"] != task_id else None
+        if other and other["status"] in {"queued", "planning", "proposed", "editing", "creating"}:
+            slot = state_window(other)
+            if slot.get("start") and slot.get("end"):
+                windows.append(tuple(datetime.fromisoformat(slot[k]) for k in ("start", "end")))
+    return windows
+
+
+async def preview(planner, task, state, now, *, placement=None):
     search = state.get("availability_search")
-    if state["status"] != "no_slot" or state["minutes"] < 2 * MIN_BLOCK or not search:
+    if state["status"] not in {"no_slot", "proposed", "editing"} or state["minutes"] < 2 * MIN_BLOCK:
         return "目前沒有可分次安排的時段。請查看 /plan。"
-    begin, end = (datetime.fromisoformat(search[k]) for k in ("start", "end"))
-    begin = max(now, begin)
     alternatives = [("retry", "Replan"), ("postpone", "Defer")]
-    if begin >= end:
-        return card(planner, task, state, "原搜尋時段已過。請重新安排。", alternatives)
-    await planner.calendar.verify_owner()
-    busy = [*await planner.calendar.busy(begin, end), *reserved_windows(planner.db)]
-    budget = budgets_for(planner.db, begin, end)
     cfg = constraints(planner)
-    blocks, missing = allocate(task, now, (begin, end), busy, planner.settings, state["minutes"],
-                               budget, cfg["course_policy"])
+    if placement is not None:
+        blocks, missing = placement
+    else:
+        if not search:
+            return "原搜尋範圍已無法取得。請指定希望分次安排的日期。"
+        begin, end = (datetime.fromisoformat(search[k]) for k in ("start", "end"))
+        begin = max(now, begin)
+        if begin >= end:
+            return card(planner, task, state, "原搜尋時段已過。請重新安排。", alternatives)
+        await planner.calendar.verify_owner()
+        busy = [*await planner.calendar.busy(begin, end), *reserved_windows(planner.db)]
+        budget = budgets_for(planner.db, begin, end)
+        blocks, missing = allocate(task, now, (begin, end),
+            [*busy, *reservations(planner, task["id"])], planner.settings, state["minutes"],
+            budget, cfg["course_policy"])
     if not blocks:
         return card(planner, task, state, "原時段內沒有可安排的空檔。請調整時長或指定更大的時段。", alternatives)
     if not missing and len(blocks) == 1:
@@ -89,9 +107,12 @@ async def preview(planner, task, state, now):
                  "event_id": sha256(f"chronos-split:{token}:{index}".encode()).hexdigest()}
                 for index, (start, stop, length) in enumerate(blocks)]
     draft = {"token": token, "sessions": sessions, "constraints": cfg, "snapshot": task_fields(task),
+             "owner_placement": placement is not None,
              "unplanned_minutes": missing,
              "expires_at": (now + timedelta(minutes=15)).isoformat()}
-    saved = planner.update(task["id"], lambda old: {**old, "token": token, "split_draft": draft} if old == state else old)
+    saved = planner.update(task["id"], lambda old: {
+        **old, "status": "no_slot", "token": token, "split_draft": draft, "delivery": "proposal_sent"
+    } if old == state else old)
     if ((saved or {}).get("split_draft") or {}).get("token") != token:
         return "原安排已更新。請使用最新卡片。"
     scheduled = state["minutes"] - missing
@@ -106,7 +127,7 @@ async def preview(planner, task, state, now):
 async def confirm(planner, task, state, now):
     draft = state.get("split_draft")
     operation_key = state.get("split_operation")
-    if state["status"] not in {"no_slot", "creating"} or not (draft or operation_key):
+    if state["status"] not in {"no_slot", "proposed", "editing", "creating"} or not (draft or operation_key):
         return "分次安排已失效，請查看 /plan。"
     if not operation_key and (draft["expires_at"] <= now.isoformat()
                               or any(datetime.fromisoformat(s["start"]) <= now for s in draft["sessions"])):
@@ -124,14 +145,16 @@ async def confirm(planner, task, state, now):
             ranges = [tuple(datetime.fromisoformat(s[k]) for k in ("start", "end")) for s in slots]
             await planner.calendar.verify_owner()
             busy = [*await planner.calendar.busy(ranges[0][0], ranges[-1][1]), *reserved_windows(db)]
+            reserved = reservations(planner, task["id"])
             if constraints(planner) != draft["constraints"]:
                 return "空檔或排程限制已變更。請重新安排，再確認新的分次時段。"
             initial_budget = budgets_for(db, ranges[0][0], ranges[-1][1])
             budget = dict(initial_budget)
             for session, (begin, end) in zip(slots, ranges):
                 minutes = session["minutes"]
-                if find_slot(task, now, busy, [], planner.settings, minutes, budget,
-                             draft["constraints"]["course_policy"], window=(begin, end)) != (begin, end):
+                if find_slot(task, now, busy, reserved, planner.settings, minutes, budget,
+                             draft["constraints"]["course_policy"], window=(begin, end),
+                             align_minutes=False, lead_minutes=0 if draft.get("owner_placement") else 10) != (begin, end):
                     return "可安排的時間已變更。請重新安排，再確認新的分次時段。"
                 day = begin.date().isoformat()
                 budget[day] += minutes
@@ -159,7 +182,7 @@ async def confirm(planner, task, state, now):
         try:
             await execute(planner, operation, now, claim, time.monotonic() + 90, state_key=operation_key)
         except CalendarError:
-            return "分次排程尚未完成。請再按一次原本的確認按鈕，已建立的時段會先核對。"
+            return "分次排程尚未完成。請回覆「繼續安排」或再按確認，已建立的時段會先核對。"
         missing = operation.get("unplanned_minutes", 0)
         summary = f"已安排 {sum(s['minutes'] for s in operation['sessions'])} 分鐘，剩下 {missing} 分鐘待排。" if missing else "已安排分次完成"
         return "\n".join([summary, task["title"], *block_lines(operation["sessions"])])
