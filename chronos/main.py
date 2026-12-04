@@ -400,6 +400,14 @@ async def deliver_learning_reply(chat_id, update_id, receipt):
             if old and old.get("token") == proposal["token"] and old["status"] == proposal.get("status", "proposed") else old)
         if saved and saved.get("message_id") == message_id:
             learning_calendar().retire(previous.get("message_id"), previous.get("edit_message_id"))
+    if message.get("learning_dialogue"):
+        binding = message["learning_dialogue"]
+        message_id = result.get("result", {}).get("message_id")
+        if message_id is None:
+            raise HTTPException(status_code=502, detail="Scheduling reply ID missing")
+        db.mutate_task_action_state(f"learning:dialogue:{chat_id}:{message_id}", lambda old: binding)
+        if binding.get("first") or binding.get("alternative") or binding.get("follow"):
+            db.mutate_task_action_state(f"learning:dialogue-pending:{chat_id}", lambda old: binding)
     db.mark_update_delivered(update_id)
     if cleanup_ids:
         await delete_telegram_messages(chat_id, *cleanup_ids)
@@ -1070,6 +1078,43 @@ async def telegram_webhook(request: Request, x_telegram_bot_api_secret_token: st
             except CalendarError:
                 logger.warning("Study continuation proposal deferred to the scheduler")
         return {"ok": True}
+    if (not update.callback_query and settings.enable_learning_calendar
+            and chat_id == settings.telegram_chat_id and source_message.text
+            and (not source_message.text.lstrip().startswith("/") or source_message.text.strip() == "/cancel")
+            and (source_message.reply_to_message or db.get_task_action_state(f"learning:dialogue-pending:{chat_id}"))):
+        from . import schedule_dialogue
+        text = source_message.text.strip()
+        now = datetime.now(settings.tz)
+        parent = source_message.reply_to_message
+        planner = learning_calendar()
+        receipt = db.get_update(update_id)
+        dialogue_receipt = receipt and any(m.get("learning_dialogue") for m in receipt.get("messages", []))
+        context = None if receipt else schedule_dialogue.context_for(
+            planner, chat_id, parent.message_id if parent else None, text, now)
+        if dialogue_receipt or context:
+            if not receipt:
+                if update.edited_message:
+                    result = "請傳送新的排程指令。編輯舊訊息不會重播操作。"
+                else:
+                    try:
+                        result = await schedule_dialogue.reply(planner, context, text, now, update_id)
+                    except CalendarError:
+                        saved = planner.get(context["task_id"]) or {}
+                        creating = saved.get("status") == "creating"
+                        guidance = ("請回覆「繼續安排」，我會先核對原操作。" if creating else
+                                    "請回覆這則訊息，再送一次你的要求。")
+                        result = schedule_dialogue.response("暫時無法核對 Calendar。" + guidance,
+                            {"id": context["task_id"]}, {"token": context["token"]}, now, follow=creating)
+                if isinstance(result, str):
+                    result = schedule_dialogue.response(result, {"id": context["task_id"]},
+                                                         {"token": context["token"]}, now)
+                elif not any(m.get("learning_dialogue") for m in result["messages"]):
+                    result["messages"][0]["learning_dialogue"] = {
+                        **context, "expires_at": (now + timedelta(minutes=15)).isoformat()
+                    }
+                receipt = db.process_update(update_id, lambda: result)
+            await deliver_learning_reply(chat_id, update_id, receipt)
+            return {"ok": True}
     study_edit = (db.get_task_action_state(f"learning:edit-message:{chat_id}:{source_message.reply_to_message.message_id}")
                   if source_message.reply_to_message else None)
     instruction = (source_message.text or "").strip()
@@ -1410,11 +1455,6 @@ async def telegram_webhook(request: Request, x_telegram_bot_api_secret_token: st
                 import sys
                 action = await agenda_context.prepare(sys.modules[__name__], agenda, text,
                                                       chat_id=chat_id, update_id=update_id)
-            elif (settings.enable_learning_calendar and chat_id == settings.telegram_chat_id
-                    and source_message.reply_to_message is not None
-                    and (proposal_reply := learning_calendar().active_proposal_reply(
-                        source_message.reply_to_message.message_id, text)) is not None):
-                action = proposal_reply
             elif source_message.reply_to_message is not None:
                 if source_message.message_id is None:
                     raise HTTPException(status_code=422, detail="Reply message id is required")

@@ -222,8 +222,8 @@ def test_failed_nightly_search_reports_real_horizon_without_inventing_deadline(s
     assert state['status'] == 'no_slot'
     assert state['availability_search']['scope'] == 'seven_days'
     text, _ = planner.proposal_content(task, state)
-    assert 'next 7 days' in text and '90-minute' in text
-    assert 'before the deadline' not in text
+    assert '未來 7 天' in text and '90 分鐘' in text
+    assert '截止前' not in text
     assert 'original allocation' in text.lower()
     calendar.insert.assert_not_awaited()
 
