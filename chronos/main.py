@@ -66,7 +66,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("chronos")
 
 db = create_database(settings)
-tasks = TaskService(db, settings.tz)
+tasks = TaskService(db, settings.tz, settings=settings)
 ai_usage = AIUsageRecorder(db, settings.tz)
 ai = ExternalAI(settings, usage=ai_usage, preference_source=lambda:
                 preferences.read(db, settings.telegram_chat_id) if settings.telegram_chat_id is not None else {})
@@ -104,7 +104,7 @@ CLEAR_KEYBOARD = {
 
 def task_list_text(items: list[dict] | None = None) -> str:
     return format_tasks(
-        tasks.list_open() if items is None else items,
+        tasks.list_open(for_display=True) if items is None else items,
         settings.tz,
         project_aliases=tasks.project_aliases(),
     )
@@ -214,7 +214,7 @@ async def send_daily_tasks() -> None:
         result = await telegram.send_message(
             settings.telegram_chat_id,
             format_tasks(
-                tasks.list_open(), settings.tz, project_aliases=tasks.project_aliases()
+                tasks.list_open(for_display=True), settings.tz, project_aliases=tasks.project_aliases()
             ),
             parse_mode="HTML",
         )
@@ -606,6 +606,8 @@ async def run_reminder_tick():
 @tracked_job(lambda: db)
 async def run_deadline_reminders():
     from .evening_agenda import expire_legacy_agenda
+    from .task_calendar_visibility import sync_task_calendar
+    await sync_task_calendar(db, google_calendar, settings)
     await expire_legacy_agenda(db, telegram, settings, datetime.now(settings.tz))
     await reminders.tick(db, telegram, settings)
     error = None
@@ -1630,7 +1632,7 @@ async def prepare_pending_edit(data: str) -> Callable[[], str | dict]:
             return lambda reply=str(error): reply
 
     def retry() -> dict:
-        before = tasks.list_open()
+        before = tasks.list_open(for_display=True)
         aliases = tasks.project_aliases()
         if edit_conflict(before, current):
             return message_bundle({"text": "This task changed while the edit was being prepared. "
@@ -1672,7 +1674,7 @@ def edited_task_keyboard(task):
 
 def prepare_undo(token=None):
     def undo():
-        before = tasks.list_open()
+        before = tasks.list_open(for_display=True)
         aliases = tasks.project_aliases()
         try:
             restored = db.undo_task_edit(token)
@@ -1895,7 +1897,7 @@ async def prepare_message(text: str, *, update_id: int | None = None, chat_id: i
         return await task_review.prepare(db, tasks, ai, settings, chat_id)
     if command in {"start", "task", "tasks"}:
         def list_tasks() -> dict:
-            items = tasks.list_open()
+            items = tasks.list_open(for_display=True)
             message = {"text": task_list_text(items), "parse_mode": "HTML"}
             if items:
                 message["reply_markup"] = task_review.OPEN_KEYBOARD
@@ -1903,6 +1905,28 @@ async def prepare_message(text: str, *, update_id: int | None = None, chat_id: i
                 message["delete_after_seconds"] = 30
             return message_bundle(message)
         return list_tasks
+    pin = re.fullmatch(r"(pin|unpin)\s+#(\d+)", command or "")
+    if pin:
+        from .task_calendar_visibility import PINS_KEY
+        task_id = int(pin[2])
+
+        def set_pin():
+            task = db.get_task(task_id)
+            if not task or task["status"] != "open":
+                return "找不到這項未完成任務"
+
+            def update(old):
+                pins = dict(old or {})
+                if pin[1] == "pin":
+                    pins[str(task_id)] = True
+                else:
+                    pins.pop(str(task_id), None)
+                return pins
+
+            db.mutate_task_action_state(PINS_KEY, update)
+            return "這項任務會固定顯示在清單中" if pin[1] == "pin" else "這項任務已恢復依日期顯示"
+
+        return set_pin
     if command == "undo":
         return prepare_undo()
     if command == "clear":
@@ -1917,7 +1941,7 @@ async def prepare_message(text: str, *, update_id: int | None = None, chat_id: i
         positions = list(dict.fromkeys(map(int, completed.group(1).split())))
 
         def complete() -> str:
-            before = tasks.list_open()
+            before = tasks.list_open(for_display=True)
             aliases = tasks.project_aliases()
             current_list = lambda: format_tasks(before, settings.tz, project_aliases=aliases)
             invalid = next((position for position in positions if not 1 <= position <= len(before)), None)
@@ -1986,7 +2010,7 @@ async def prepare_message(text: str, *, update_id: int | None = None, chat_id: i
                 return lambda reply=str(error): reply
         task_id = current["id"]
         def edit() -> dict:
-            before = tasks.list_open()
+            before = tasks.list_open(for_display=True)
             aliases = tasks.project_aliases()
             if edit_conflict(before, current):
                 return message_bundle({"text": "This task changed while the edit was being prepared. "
@@ -2035,7 +2059,7 @@ def prepare_created_task(parsed, *, chat_id=None):
 def prepare_created_tasks(parsed_tasks, *, chat_id=None, planning_window=None, planning_minutes=None):
     aliases = tasks.project_aliases()
     def create() -> dict:
-        before = tasks.list_open()
+        before = tasks.list_open(for_display=True)
         queue = (db.get_task_action_state('learning:proposal-queue') or {}) if planning_window else None
         created = tasks.create_many(parsed_tasks)
         messages = creation_messages(created, settings.tz, aliases, task_card, task_edit_keyboard)

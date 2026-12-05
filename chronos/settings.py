@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     calendar_account: str = ""
     calendar_id: str = "primary"
     calendar_busy_ids: str = "primary"
+    task_list_calendar_days: int = Field(default=15, ge=1)
+    calendar_task_sync_hours: int = Field(default=6, ge=1)
     google_maps_routes_api_key: str = ""
     mail_event_default_origin: str = "奇浩聚會所"
     learning_enabled_since: str = ""

@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 from .course_tags import COURSE_ID_TAGS
 from .repository import TaskRepository
 from .mail_links import source_url
+from .task_calendar_visibility import PINS_KEY, booking_records, display_booking, hidden, sync_key
 from .task_timing import display_time, normalize_timing, timing_details, urgent_deadline
 
 
@@ -37,9 +38,10 @@ def parse_literal_task(text: str) -> ParsedTask:
 
 
 class TaskService:
-    def __init__(self, db: TaskRepository, tz):
+    def __init__(self, db: TaskRepository, tz, *, settings=None):
         self.db = db
         self.tz = tz
+        self.settings = settings
 
     def create(self, title: str, due_at: datetime | None = None, project: str | None = None, timing: dict | None = None) -> dict:
         return self.db.create_task(title.strip(), due_at, project, datetime.now(self.tz), normalize_timing(timing, due_at))
@@ -49,14 +51,34 @@ class TaskService:
                   "timing": normalize_timing(item.timing, item.due_at)} for item in parsed_tasks]
         return self.db.create_tasks(items, datetime.now(self.tz))
 
-    def list_open(self) -> list[dict]:
+    def list_open(self, *, for_display=False) -> list[dict]:
         tasks = self.db.list_open_tasks()
+        settings = self.settings if for_display and tasks else None
+        observations, pins, backward_plans = {}, {}, {}
+        if settings and settings.calendar_account:
+            sync = self.db.get_task_action_state(sync_key(settings)) or {}
+            observations = sync.get("observations", {})
+            pins = self.db.get_task_action_state(PINS_KEY) or {}
         for task in tasks:
             state = self.db.get_task_action_state(f"learning:task:{task['id']}")
             if state and state.get("status") == "postponed":
                 task["planning_status"] = "postponed"
             if state and state.get("status") in {"scheduled", "awaiting_feedback"} and state.get("start") and state.get("end"):
                 task["scheduled_slot"] = {"start": state["start"], "end": state["end"]}
+            if settings and settings.calendar_account:
+                task_id = str(task["id"])
+                bookings = booking_records(self.db, task_id, state or {}, settings.calendar_id, backward_plans)
+                if bookings:
+                    slot, cancelled = display_booking(bookings, observations)
+                    task.pop("scheduled_slot", None)
+                    if slot:
+                        task["scheduled_slot"] = slot
+                    if cancelled:
+                        task["_calendar_cancelled"] = True
+                    task["_task_list_visibility"] = {
+                        "start": slot["start"] if slot else None,
+                        "days": settings.task_list_calendar_days, "pinned": task_id in pins,
+                    }
         return tasks
 
     def complete(self, task_id: int) -> bool:
@@ -286,9 +308,13 @@ def format_tasks(tasks: list[dict], tz, project_aliases: dict[str, str] | None =
     if not tasks:
         return "現在沒有待辦了"
     sections = [("已安排", []), ("還沒安排", [])]
+    current = now or datetime.now(tz)
     for position, task in enumerate(tasks, start=1):
-        section = sections[0 if task.get("scheduled_slot") or (task.get("timing") or {}).get("scheduled") else 1][1]
-        section.append((position, task))
+        if hidden(task, current):
+            continue
+        scheduled = task.get("scheduled_slot") or (
+            not task.get("_calendar_cancelled") and (task.get("timing") or {}).get("scheduled"))
+        sections[0 if scheduled else 1][1].append((position, task))
     lines = []
     for title, entries in sections:
         if not entries:
@@ -300,7 +326,7 @@ def format_tasks(tasks: list[dict], tz, project_aliases: dict[str, str] | None =
             if index:
                 lines.append("")
             lines.extend(format_task_block(task, tz, position=position, project_aliases=project_aliases, now=now))
-    return "\n".join(lines)
+    return "\n".join(lines) or "目前沒有需要處理的近期待辦"
 
 
 def is_course_scope_task(task: dict) -> bool:
@@ -339,7 +365,10 @@ def format_task_block(
     title, *scope = task_title_lines(task['title'])
     lines = [f"{prefix}{alert}<b>{escape(title)}</b>", *(escape(line) for line in scope)]
     slot = task.get("scheduled_slot")
-    if slot:
+    if slot and len(slot["start"]) == 10:
+        day = display_time(slot["start"], tz)
+        lines.append(f"<b>預計處理</b> {escape(day)}（全天）")
+    elif slot:
         start = datetime.fromisoformat(slot["start"]).astimezone(tz)
         end = datetime.fromisoformat(slot["end"]).astimezone(tz)
         end_text = end.strftime("%H:%M") if start.date() == end.date() else display_time(slot["end"], tz)
