@@ -210,6 +210,36 @@ class GoogleCalendar:
                 return events
         raise CalendarError('Too many managed sessions; narrow the rebuild scope before making changes.')
 
+    async def task_event_changes(self, event_ids, sync_token):
+        """Fetch one Calendar feed, retaining only the IDs of linked tasks."""
+        params = {
+            "showDeleted": "true", "showHiddenInvitations": "true", "singleEvents": "false", "maxResults": 2500,
+            "fields": ("accessRole,nextPageToken,nextSyncToken,"
+                       "items(id,status,start,end,recurrence,extendedProperties/private)"),
+        }
+        if sync_token:
+            params["syncToken"] = sync_token
+        events, pages = {}, set()
+        while True:
+            data = await self.request("GET", self.events_path(), params=params)
+            if not isinstance(data, dict) or data.get("accessRole") not in {"owner", "writer"}:
+                raise CalendarError("Task Calendar sync requires access to the booking calendar.")
+            items = data.get("items", [])
+            if not isinstance(items, list) or any(
+                    not isinstance(event, dict) or not isinstance(event.get("id"), str) for event in items):
+                raise CalendarError("Task Calendar sync received an incomplete event page.")
+            events.update((event["id"], event) for event in items if event["id"] in event_ids)
+            page = data.get("nextPageToken")
+            if not page:
+                next_token = data.get("nextSyncToken")
+                if not isinstance(next_token, str) or not next_token:
+                    raise CalendarError("Task Calendar sync ended without a continuation token.")
+                return events, next_token
+            if not isinstance(page, str) or page in pages:
+                raise CalendarError("Task Calendar sync returned an invalid page token.")
+            pages.add(page)
+            params = {**params, "pageToken": page}
+
     async def verify_owner(self):
         data = await self.request("GET", "calendars/primary")
         if data.get("id", "").casefold() != self.settings.calendar_account.casefold():

@@ -481,7 +481,7 @@ async def prepare(app, text, *, update_id=None, chat_id=None, bound_task_id=None
             action = lambda: task_completion.complete(app.learning_calendar(), selected, intent.minutes, instruction, chat_id)
         elif intent.action == "task_complete":
             def action():
-                current = app.tasks.list_open()
+                current = app.tasks.list_open(for_display=True)
                 if app.edit_conflict(current, selected):
                     return "任務已變更，請重新確認。沒有標記完成。"
                 aliases = app.tasks.project_aliases()

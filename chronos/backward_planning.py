@@ -514,6 +514,6 @@ class BackwardPlanner:
                 if not verified_event(event, event_id, state, slot):
                     raise CalendarError('Calendar insertion needs reconciliation.')
             self.db.mutate_task_action_state(key(token), lambda old, i=i, event_id=event_id:
-                {**old, 'events': {**old['events'], str(i): event_id}})
+                {**old, 'calendar_id': self.settings.calendar_id, 'events': {**old['events'], str(i): event_id}})
         self.db.mutate_task_action_state(key(token), lambda old: {**old, 'status': 'created'})
         return 'Plan created.\n' + self.progress(token, state['chat_id'])

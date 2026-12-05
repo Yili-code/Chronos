@@ -691,7 +691,7 @@ class LearningCalendar:
             self.db._save_task_action_state(day_key, {**budget, state["token"]: state["minutes"]})
             self.db._save_task_action_state(f"learning:task:{task['id']}", {
                 **{key: value for key, value in current.items() if key not in {"recovery_booking", "recovery_claim"}},
-                "status": "scheduled", "event_id": event_id, "event_url": event.get("htmlLink", ""), "snapshot": snapshot,
+                "status": "scheduled", "event_id": event_id, "calendar_id": self.settings.calendar_id, "event_url": event.get("htmlLink", ""), "snapshot": snapshot,
                 **({"delivery": "scheduled_sent" if state.get('exact_slot') else "scheduled_pending"}
                    if state.get("auto_accepted") or state.get("recovery_booking") else {})})
             self.db._save_task_action_state("learning:proposal-queue", {**queue,

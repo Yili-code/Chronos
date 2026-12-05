@@ -604,7 +604,7 @@ async def execute(planner, state, now, lease, deadline, *, state_key=KEY):
                         'start': first['start'], 'end': first['end'], 'reset_token': state['token']}
                 continue
             old = original['state'] or {}
-            replacement = {**first, 'status': 'scheduled', 'snapshot': original['task'],
+            replacement = {**first, 'status': 'scheduled', 'calendar_id': planner.settings.calendar_id, 'snapshot': original['task'],
                 'reset_token': state['token'], 'reset_remaining_sessions': later,
                 'history': old.get('history', []), 'auto_accepted': True}
             if state.get('unplanned_minutes'):
