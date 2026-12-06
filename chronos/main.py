@@ -308,6 +308,22 @@ def learning_calendar():
     return LearningCalendar(db, google_calendar, telegram, settings, ai=ai)
 
 
+async def completion_reply_text(message, options):
+    release = message.get("completion_release")
+    if not release:
+        return message["text"]
+    from .task_completion import cancel_future
+    planner = learning_calendar()
+    result = await cancel_future(planner, release["task_id"], release["token"])
+    state = planner.get(release["task_id"]) or {}
+    if state.get("completion_cleanup", {}).get("status") != "cancelled":
+        options["reply_markup"] = {"inline_keyboard": [[{
+            "text": "重試調整原時段",
+            "callback_data": f"learn:completecancel:{release['task_id']}:{release['token']}",
+        }]]}
+    return message["text"] + "\n" + result
+
+
 async def deliver_learning_reply(chat_id, update_id, receipt):
     cleanup_ids = [identifier for part in receipt.get('messages', [])
                    for identifier in part.get('resolved_learning_prompt_ids', [])]
@@ -358,7 +374,8 @@ async def deliver_learning_reply(chat_id, update_id, receipt):
         return
     message = (receipt.get("messages") or [{"text": receipt["reply"]}])[0]
     options = {key: message[key] for key in ("parse_mode", "reply_markup", "requires_response", "delete_after_seconds") if key in message}
-    result = await telegram.send_message(chat_id, message["text"], **options)
+    reply_text = await completion_reply_text(message, options)
+    result = await telegram.send_message(chat_id, reply_text, **options)
     if not result.get("ok"):
         raise HTTPException(status_code=502, detail="Planning reply pending")
     if message.get("free_booking") and result.get("result", {}).get("message_id") is not None:
@@ -607,7 +624,12 @@ async def run_reminder_tick():
 async def run_deadline_reminders():
     from .evening_agenda import expire_legacy_agenda
     from .task_calendar_visibility import sync_task_calendar
-    await sync_task_calendar(db, google_calendar, settings)
+    observations = await sync_task_calendar(db, google_calendar, settings)
+    if observations and settings.learning_auto_accept and settings.telegram_chat_id:
+        from .gap_refill import reconcile_external
+        reply = await reconcile_external(learning_calendar(), observations, datetime.now(settings.tz))
+        if reply:
+            await telegram.send_message(settings.telegram_chat_id, reply, parse_mode="HTML")
     await expire_legacy_agenda(db, telegram, settings, datetime.now(settings.tz))
     await reminders.tick(db, telegram, settings)
     error = None
@@ -1536,7 +1558,8 @@ async def telegram_webhook(request: Request, x_telegram_bot_api_secret_token: st
             if message.get("reply_markup"):
                 send_options["reply_markup"] = message["reply_markup"]
             send_options.update({k:message[k] for k in ('requires_response','delete_after_seconds') if k in message})
-            result = await telegram.send_message(chat_id, message["text"], **send_options)
+            reply_text = await completion_reply_text(message, send_options)
+            result = await telegram.send_message(chat_id, reply_text, **send_options)
             if not result.get("ok"):
                 raise HTTPException(status_code=502, detail="Telegram reply failed; waiting for retry")
             sent_id = result.get("result", {}).get("message_id")

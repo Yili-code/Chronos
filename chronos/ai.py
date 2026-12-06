@@ -459,6 +459,8 @@ class ExternalAI:
             "ordinal references use that order, never the global task list. Only entries with task_id support task actions. "
             "An entry with task_id null is a Calendar event, not a todo: unsupported edits/cancellations require clarification "
             "or unsupported, never target another task, create a replacement, or infer completion. "
+            "Use context.recent_agenda and recent_request for references to a recent plan or task. "
+            "A recent agenda is supporting evidence, so explicit references to other live tasks still take precedence. "
             "Unspecified target/time requires clarify. Do not invent a target or a time. "
             "For clarification followups, use the previous instruction and candidate order only if the new text answers "
             "that question. An unrelated new request replaces that context. instruction must retain all user constraints "

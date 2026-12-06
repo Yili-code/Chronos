@@ -101,15 +101,8 @@ async def preview(planner, task, state, now, *, placement=None):
     if not missing and len(blocks) == 1:
         return card(planner, task, state, "目前已有連續空檔，可以重新安排。", alternatives)
     token = uuid4().hex
-    sessions = [{"task_id": task["id"], "title": task["title"], "start": start.isoformat(),
-                 "end": stop.isoformat(), "minutes": length, "original_minutes": length,
-                 "token": sha256(f"split-token:{token}:{index}".encode()).hexdigest()[:32],
-                 "event_id": sha256(f"chronos-split:{token}:{index}".encode()).hexdigest()}
-                for index, (start, stop, length) in enumerate(blocks)]
-    draft = {"token": token, "sessions": sessions, "constraints": cfg, "snapshot": task_fields(task),
-             "owner_placement": placement is not None,
-             "unplanned_minutes": missing,
-             "expires_at": (now + timedelta(minutes=15)).isoformat()}
+    draft = make_draft(task, now, blocks, missing, token, cfg, owner_placement=placement is not None)
+    sessions = draft["sessions"]
     saved = planner.update(task["id"], lambda old: {
         **old, "status": "no_slot", "token": token, "split_draft": draft, "delivery": "proposal_sent"
     } if old == state else old)
@@ -124,7 +117,18 @@ async def preview(planner, task, state, now, *, placement=None):
     return card(planner, task, saved, text, [("splitconfirm", label), *alternatives])
 
 
-async def confirm(planner, task, state, now):
+def make_draft(task, now, blocks, missing, token, cfg, *, owner_placement=False):
+    sessions = [{"task_id": task["id"], "title": task["title"], "start": start.isoformat(),
+                 "end": stop.isoformat(), "minutes": length, "original_minutes": length,
+                 "token": sha256(f"split-token:{token}:{index}".encode()).hexdigest()[:32],
+                 "event_id": sha256(f"chronos-split:{token}:{index}".encode()).hexdigest()}
+                for index, (start, stop, length) in enumerate(blocks)]
+    return {"token": token, "sessions": sessions, "constraints": cfg, "snapshot": task_fields(task),
+             "owner_placement": owner_placement,
+             "unplanned_minutes": missing,
+             "expires_at": (now + timedelta(minutes=15)).isoformat()}
+
+async def confirm(planner, task, state, now, *, writer_claim=None):
     draft = state.get("split_draft")
     operation_key = state.get("split_operation")
     if state["status"] not in {"no_slot", "proposed", "editing", "creating"} or not (draft or operation_key):
@@ -133,11 +137,11 @@ async def confirm(planner, task, state, now):
                               or any(datetime.fromisoformat(s["start"]) <= now for s in draft["sessions"])):
         return "這份分次安排已過期。請重新安排。"
     db = planner.db
-    claim = uuid4().hex
-    lease = db.mutate_task_action_state("learning:tick", lambda old: {
+    claim = writer_claim or uuid4().hex
+    lease = db.get_task_action_state("learning:tick") if writer_claim else db.mutate_task_action_state("learning:tick", lambda old: {
         "claim": claim, "until": (now + timedelta(minutes=10)).isoformat()}
         if not old or old["until"] <= now.isoformat() else old)
-    if lease["claim"] != claim:
+    if not lease or lease["claim"] != claim:
         return "排程正在處理，請稍後再點一次。"
     try:
         if not operation_key:
@@ -187,5 +191,6 @@ async def confirm(planner, task, state, now):
         summary = f"已安排 {sum(s['minutes'] for s in operation['sessions'])} 分鐘，剩下 {missing} 分鐘待排。" if missing else "已安排分次完成"
         return "\n".join([summary, task["title"], *block_lines(operation["sessions"])])
     finally:
-        db.mutate_task_action_state("learning:tick", lambda old: {**old, "until": now.isoformat()}
-                                    if old and old.get("claim") == claim else old)
+        if writer_claim is None:
+            db.mutate_task_action_state("learning:tick", lambda old: {**old, "until": now.isoformat()}
+                                        if old and old.get("claim") == claim else old)

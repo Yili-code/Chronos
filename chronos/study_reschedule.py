@@ -35,8 +35,9 @@ def success_reply(pending):
     return '\n'.join(filter(None, lines))
 
 
-async def cancel_booking(planner, task, state, now):
-    if (state.get("reset_remaining_sessions") or state.get("unplanned_minutes")
+async def cancel_booking(planner, task, state, now, *, keep_gap=False):
+    from .gap_refill import fixed_work
+    if (fixed_work(task) or state.get("reset_remaining_sessions") or state.get("unplanned_minutes")
             or state.get("pending_reschedule") or state.get("timeout_move")
             or datetime.fromisoformat(state["start"]) <= now):
         return "這項安排包含多個時段、正在核對，或已經開始。請先確認要取消的行事曆時段。"
@@ -54,12 +55,17 @@ async def cancel_booking(planner, task, state, now):
         event = await planner.calendar.event(state["event_id"])
         if event and event.get("status") != "cancelled":
             props = event.get("extendedProperties", {}).get("private", {})
+            from .replan_time import booking_locked
             if (event.get("id") != state["event_id"] or not owned_single_event(event, planner.settings)
+                    or booking_locked(event, state)
                     or not event.get("etag") or props.get("chronosToken") != state["token"]
                     or props.get("chronosTask") != str(task["id"])
                     or bounds(event, planner.settings.tz) != tuple(datetime.fromisoformat(state[k]) for k in ("start", "end"))):
                 return "Calendar 上的安排已變更或涉及其他人，請核對後再取消。"
             await planner.calendar.delete_event(state["event_id"], event["etag"])
+            remaining = await planner.calendar.event(state["event_id"])
+            if remaining and remaining.get("status") != "cancelled":
+                raise CalendarError("Calendar cancellation needs reconciliation.")
 
         def release_booking():
             current = planner.get(task["id"])
@@ -73,7 +79,11 @@ async def cancel_booking(planner, task, state, now):
 
         if not db._run_task_action(release_booking):
             return "已核對 Calendar 取消結果，但任務排程紀錄另有變更。請查看 /plan。"
-        return f"已取消「{task['title']}」的預約時段，任務仍待完成。"
+        reply = f"已取消「{task['title']}」的預約時段，任務仍待完成。"
+        if planner.settings.learning_auto_accept:
+            from .gap_refill import fill, interval
+            reply += await fill(planner, task['id'], [interval(state)], now, keep=keep_gap)
+        return reply
     finally:
         db.mutate_task_action_state("learning:tick", lambda old:
             {**old, "until": now.isoformat()} if old and old.get("claim") == claim else old)
@@ -101,7 +111,17 @@ def drift_review(planner, task_id, state, task, saved, live, event, minutes, now
     }]}
 
 
-async def reschedule(planner, task_id, token, instruction, now, *, update_id=None, review_id=None):
+async def append_refill(planner, task, pending, before, now, instruction, reply, update_id):
+    from .gap_refill import fill, interval, keep_free, released
+    result = await fill(planner, task['id'], released(before, interval(pending)), now,
+                        keep=pending.get('keep_gap', keep_free(instruction)))
+    reply += result
+    for request_id in {pending.get('update_id'), update_id} - {None}:
+        planner.db.mutate_task_action_state(receipt_key(request_id), lambda old: {**old, 'reply': reply})
+    return reply
+
+
+async def reschedule(planner, task_id, token, instruction, now, *, update_id=None, review_id=None, refill=True):
     from .learning_calendar import find_slot
     from .replan_time import compact, edit_time, window as parse_window
     from .priority_reflow import permits_moves, requests_moves
@@ -118,6 +138,11 @@ async def reschedule(planner, task_id, token, instruction, now, *, update_id=Non
     if (not event or event.get('id') != state['event_id'] or event.get('status') == 'cancelled' or props.get('chronosTask') != str(task_id)
             or props.get('chronosToken') != token or not owned_single_event(event, planner.settings)):
         raise CalendarError('The booked event is missing or no longer a verified owner-only single event. Check Calendar before retrying.')
+    from .replan_time import booking_locked
+    if booking_locked(event, state):
+        return "這個 Calendar 時段已鎖定。"
+    from .gap_refill import interval, keep_free
+    before = bounds(event, planner.settings.tz)
     pending = state.get('pending_reschedule')
     if pending:
         if review_id and pending.get("review_id") != review_id:
@@ -127,6 +152,9 @@ async def reschedule(planner, task_id, token, instruction, now, *, update_id=Non
                 raise CalendarError('The moved event changed again. Check Calendar before retrying.')
             reply = 'Previous calendar change recovered. Review /plan, then send any further edit again.'
             record(planner, task_id, token, pending, update_id=update_id, reply=reply)
+            if refill and planner.settings.learning_auto_accept:
+                before = interval(pending['original']) if pending.get('original') else interval(state)
+                reply = await append_refill(planner, task, pending, before, now, instruction, reply, update_id)
             return reply
         if event['etag'] != pending['etag']:
             raise CalendarError('The booked event changed during an uncertain edit. Check Calendar before retrying.')
@@ -163,6 +191,8 @@ async def reschedule(planner, task_id, token, instruction, now, *, update_id=Non
                 day = match[1] if '-' in match[1] else f'{now.year}-{int(match[1].split("/")[0]):02d}-{int(match[1].split("/")[1]):02d}'
                 start = datetime.fromisoformat(day + 'T' + match[2].zfill(5)).replace(tzinfo=planner.settings.tz)
                 minutes = int(match[3]) if match[3] else state['minutes']
+            elif (shortened := re.fullmatch(r'(?:(?:請|幫我)\s*)?(?:縮短為|縮短到|縮成|縮到|只需要|改成)\s*(\d{1,3})\s*(?:分鐘|分)[。！!]*', instruction.strip())):
+                start, minutes = saved[0], int(shortened[1])
             elif direct_reflow and (time_clause := re.match(r'^(.+?)[，,。]', instruction)) and (
                     local_time := edit_time(time_clause[1], now, saved[0])) is not None:
                 start, minutes = local_time, state['minutes']
@@ -206,17 +236,18 @@ async def reschedule(planner, task_id, token, instruction, now, *, update_id=Non
         pending = {'marker': uuid4().hex, 'etag': event['etag'], 'start': start.isoformat(),
                    'end': end.isoformat(), 'minutes': minutes, 'progress_note': note,
                    'request_digest': sha256(instruction.strip().encode()).hexdigest(),
-                   'update_id': update_id,
+                   'update_id': update_id, 'keep_gap': keep_free(instruction),
+                   'original': {'start': before[0].isoformat(), 'end': before[1].isoformat()},
                    'snapshot': task_fields(task), 'time_assumption': time_assumption}
         if review:
             pending["review_id"] = review_id
     start, end = (datetime.fromisoformat(pending[k]) for k in ('start', 'end'))
     if pending['snapshot'] != task_fields(task):
         raise CalendarError('The task changed during this edit. Check /plan before retrying.')
-    if pending.get("review_id"):
+    live_start, live_end = bounds(event, planner.settings.tz)
+    if pending.get("review_id") or (start == live_start and max(now, start) < end < live_end):
         # A verified shrink occupies a strict subset of the live event. Keeping
         # its start cannot introduce any new booking conflict.
-        live_start, live_end = bounds(event, planner.settings.tz)
         if start != live_start or not max(now, start) < end < live_end:
             return "Calendar 時段已變更，或縮短後的結束時間已過。請重新提出時間調整。"
     else:
@@ -281,6 +312,10 @@ async def reschedule(planner, task_id, token, instruction, now, *, update_id=Non
         raise CalendarError('The calendar change could not be verified. Check /plan and retry to reconcile; no success is recorded.')
     reply = success_reply(pending)
     record(planner, task_id, token, pending, update_id=update_id, reply=reply)
+    if refill and planner.settings.learning_auto_accept:
+        begin, end = interval(pending)
+        reply = f"「{task['title']}」已調整至 {begin:%m/%d %H:%M}–{end:%H:%M}。"
+        reply = await append_refill(planner, task, pending, before, now, instruction, reply, update_id)
     return reply
 
 

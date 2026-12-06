@@ -213,3 +213,4 @@ async def sync_task_calendar(db, calendar, settings, *, now=None):
 
     finish({"observations": observations, "sync_token": next_token, "failures": 0,
             "last_success": now.isoformat(), "next_attempt": (now + interval).isoformat()})
+    return observations

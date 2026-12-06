@@ -124,7 +124,7 @@ def test_changed_target_during_model_call_is_not_completed(system,store,monkeypa
         store.edit_task_with_undo(target['id'],'Changed by another update',None,None,{})
         return Intent(action='task_complete',task_ids=[target['id']],instruction=args[0])
     monkeypatch.setattr(main.ai,'classify_intent',AsyncMock(side_effect=classify))
-    assert post(client,8081,text='Second report 已經完整完成').status_code==200
+    assert post(client,8081,text='Second report 已經處理好了').status_code==200
     assert store.get_task(target['id'])['status']=='open'
     assert store.get_task(target['id'])['title']=='Changed by another update'
 

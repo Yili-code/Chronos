@@ -76,13 +76,20 @@ def complete(planner, task, minutes=None, reason='', chat_id=None):
             'snapshot': task_fields(live), 'feedback': {'scope': 'task', 'outcome': 'done',
                 'actual_minutes': minutes, 'approximate': bool(re.search(r'可能|大概|約|about|roughly', reason, re.I)),
                 'reason': reason[:1000], 'recorded_at': now.isoformat()}}
-        future = False
-        try:
-            future = state.get('status') == 'scheduled' and bool(state.get('event_id')) and datetime.fromisoformat(state['start']) > now
-        except (KeyError, ValueError, TypeError):
-            pass
-        if future:
-            recorded['completion_cleanup'] = {'status': 'offered', 'event_id': state['event_id'], 'start': state['start']}
+        future = active = False
+        if state.get('status') == 'scheduled' and state.get('event_id'):
+            start, end = (datetime.fromisoformat(state[k]) for k in ('start', 'end'))
+            future = start > now
+            active = not future and now < end and planner.settings.learning_auto_accept
+        from .gap_refill import fixed_work
+        releasable = (future or active) and not fixed_work(task) and not any(state.get(k) for k in (
+            'locked', 'pinned', 'reset_remaining_sessions', 'split_operation', 'pending_reschedule', 'unplanned_minutes'))
+        if releasable:
+            from .gap_refill import keep_free
+            recorded['completion_cleanup'] = {'status': 'offered', 'event_id': state['event_id'], 'start': state['start'],
+                                               'keep': keep_free(reason)}
+            if active:
+                recorded['completion_cleanup']['cutoff'] = now.isoformat()
         planner.db.complete_task(task['id'], now)
         planner.db._save_task_action_state('learning:profile', profile_with_time(profile, task, minutes))
         planner.db._save_task_action_state(f"learning:task:{task['id']}", recorded)
@@ -96,8 +103,12 @@ def complete(planner, task, minutes=None, reason='', chat_id=None):
         else:
             text += '\n這次大概投入多久？沒記時間也沒關係。'
         message = {'text': text, 'parse_mode': 'HTML'}
-        if future:
+        if releasable:
             message['text'] += f"\n原訂 {display_time(state['start'], planner.settings.tz)} 的時段仍保留，要取消嗎？"
+            if planner.settings.learning_auto_accept:
+                message['completion_release'] = {'task_id': task['id'], 'token': token}
+                message['text'] = text.split('\n', 1)[0]
+                return {'messages': [message]}
             message['reply_markup'] = {'inline_keyboard': [[{'text': '取消原訂時段', 'callback_data': f"learn:completecancel:{task['id']}:{token}"}]]}
         return {'messages': [message]}
     return planner.db._run_task_action(record)
@@ -130,8 +141,7 @@ def followup(planner, text, chat_id, now, pending=None):
     return lambda: planner.db._run_task_action(record)
 
 
-async def cancel_future(planner, task_id, token):
-    now = datetime.now(planner.settings.tz)
+async def _cancel_future(planner, task_id, token, now):
     claim = uuid4().hex
     def acquire():
         state = planner.get(task_id) or {}
@@ -156,17 +166,44 @@ async def cancel_future(planner, task_id, token):
         return '這個取消要求已變更或正在處理，請稍後確認。'
     try:
         await planner.calendar.verify_owner()
-        event = await planner.calendar.event(state['completion_cleanup']['event_id'])
+        cleanup = state['completion_cleanup']
+        event = await planner.calendar.event(cleanup['event_id'])
+        cutoff = datetime.fromisoformat(cleanup['cutoff']) if cleanup.get('cutoff') else None
         if event and event.get('status') != 'cancelled':
-            marker = event.get('extendedProperties', {}).get('private', {})
-            start = datetime.fromisoformat(event['start']['dateTime'].replace('Z', '+00:00'))
-            if (marker.get('chronosToken') != token or marker.get('chronosTask') != str(task_id)
-                    or not event.get('etag') or event.get('recurringEventId') or event.get('recurrence')
-                    or event.get('attendees') or event.get('eventType', 'default') != 'default'
-                    or start.utcoffset() is None or start <= datetime.now(planner.settings.tz)
-                    or start != datetime.fromisoformat(state['completion_cleanup']['start'])):
+            from .calendar_ownership import owned_single_event
+            from .replan_time import booking_locked
+            from .study_reflow import bounds
+            from .gap_refill import interval
+
+            event_id = cleanup['event_id']
+            props = event.get('extendedProperties', {}).get('private', {})
+            start, end = interval(state)
+            live = bounds(event, planner.settings.tz)
+            owned = (owned_single_event(event, planner.settings) and not booking_locked(event, state)
+                     and event.get('id') == event_id
+                     and props.get('chronosToken') == token and props.get('chronosTask') == str(task_id))
+            if not owned:
                 raise CalendarError('Booking changed')
-            await planner.calendar.delete_event(state['completion_cleanup']['event_id'], event['etag'])
+            if cutoff:
+                if live != (start, cutoff) or props.get('chronosCompletion') != token:
+                    if live != (start, end) or not start < cutoff < end:
+                        raise CalendarError('Booking changed')
+                    await planner.calendar.move_event(event_id, {
+                        'end': {'dateTime': cutoff.isoformat(), 'timeZone': planner.settings.timezone},
+                        'extendedProperties': {**event.get('extendedProperties', {}),
+                                               'private': {**props, 'chronosCompletion': token}}}, event['etag'])
+                    verified = await planner.calendar.event(event_id)
+                    if (not verified or verified.get('id') != event_id
+                            or bounds(verified, planner.settings.tz) != (start, cutoff)
+                            or verified.get('extendedProperties', {}).get('private', {}).get('chronosCompletion') != token):
+                        raise CalendarError('Calendar shortening needs reconciliation.')
+            else:
+                if live != (start, end) or start <= datetime.now(planner.settings.tz):
+                    raise CalendarError('Booking changed')
+                await planner.calendar.delete_event(event_id, event['etag'])
+                remaining = await planner.calendar.event(event_id)
+                if remaining and remaining.get('status') != 'cancelled':
+                    raise CalendarError('Calendar cancellation needs reconciliation.')
     except (CalendarError, KeyError, ValueError, TypeError):
         planner.update(task_id, lambda old: {**old, 'completion_cleanup': {**old['completion_cleanup'], 'status': 'retry'}}
             if old and old.get('completion_cleanup', {}).get('claim') == claim else old)
@@ -179,8 +216,46 @@ async def cancel_future(planner, task_id, token):
         if current.get('token') != token or not task or task.get('status') != 'done' or current.get('completion_cleanup', {}).get('claim') != claim:
             return '原訂行程已核對，紀錄狀態另有變更，請查看最新安排。'
         updated = {**current, 'completion_cleanup': {**current['completion_cleanup'], 'status': 'cancelled'}}
-        planner.db._save_task_action_state(day_key, {k: v for k, v in budget.items() if k != token})
+        replacement = {k: v for k, v in budget.items() if k != token}
+        if cutoff:
+            used = (cutoff - datetime.fromisoformat(state['start'])).total_seconds() / 60
+            replacement[token] = round(used)
+            updated.update(end=cutoff.isoformat(), minutes=round(used))
+        planner.db._save_task_action_state(day_key, replacement)
         planner.db._save_task_action_state(f'learning:task:{task_id}', updated)
         planner.db._save_task_action_state('learning:history:' + token, updated)
-        return '原訂時段已取消，完成紀錄與投入時間都已保留。'
+        return '已縮短原訂時段。' if cutoff else '原訂時段已取消，完成紀錄與投入時間都已保留。'
     return planner.db._run_task_action(finish)
+
+
+async def cancel_future(planner, task_id, token, *, keep_gap=False):
+    from .gap_refill import fill, interval
+
+    now = datetime.now(planner.settings.tz)
+    claim = uuid4().hex
+    db = planner.db
+    lease = db.mutate_task_action_state('learning:tick', lambda old: {
+        'claim': claim, 'until': (now + timedelta(minutes=10)).isoformat()
+    } if not old or old['until'] <= now.isoformat() else old)
+    if lease['claim'] != claim:
+        return '原訂時段尚未調整，另一項排程正在處理。'
+    try:
+        state = planner.get(task_id) or {}
+        cleanup = state.get('completion_cleanup') or {}
+        if state.get('token') == token and cleanup.get('reply'):
+            return cleanup['reply']
+        result = await _cancel_future(planner, task_id, token, now)
+        current = planner.get(task_id) or {}
+        if (planner.settings.learning_auto_accept and cleanup.get('status') != 'cancelled' and current.get('token') == token
+                and current.get('completion_cleanup', {}).get('status') == 'cancelled'):
+            begin, end = interval(state)
+            if cleanup.get('cutoff'):
+                begin = datetime.fromisoformat(cleanup['cutoff'])
+            result += await fill(planner, task_id, [(begin, end)], now, keep=keep_gap or cleanup.get('keep', False))
+            planner.update(task_id, lambda old: {**old, 'completion_cleanup': {
+                **old['completion_cleanup'], 'reply': result
+            }} if old and old.get('token') == token else old)
+        return result
+    finally:
+        db.mutate_task_action_state('learning:tick', lambda old:
+            {**old, 'until': now.isoformat()} if old and old.get('claim') == claim else old)
