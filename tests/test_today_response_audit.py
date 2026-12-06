@@ -150,7 +150,7 @@ def test_today_response(today_system, monkeypatch, case):
     assert '課後進度' not in reply
     if expected == 'complete':
         assert db.get_task(task['id'])['status'] == 'done', reply
-        classifier.assert_awaited_once()
+        classifier.assert_not_awaited()
     elif expected == 'move':
         calendar.move_event.assert_not_awaited()
         assert '原安排沒有變更' in reply and '每日工時限制' in reply
@@ -231,7 +231,7 @@ def test_agenda_rechecks_authority_and_snapshot(today_system, monkeypatch, race)
         return Intent(action='task_complete', task_ids=[hidden['id'] if race == 'outside-target' else task['id']])
 
     monkeypatch.setattr(main.ai, 'classify_intent', AsyncMock(side_effect=classify))
-    action = asyncio.run(agenda_context.prepare(main, context, 'Study ISPM Chapter 2 做完了', chat_id=123, update_id=90000))
+    action = asyncio.run(agenda_context.prepare(main, context, 'Study ISPM Chapter 2 已經處理好了', chat_id=123, update_id=90000))
     if race == 'before-commit':
         rename()
     receipt = db.process_update(90000, action)

@@ -155,6 +155,11 @@ async def prepare(app, text, *, update_id=None, chat_id=None, bound_task_id=None
             return completion_reply
     items = app.tasks.list_open()
     by_id = {item["id"]: item for item in items}
+    from . import agenda_context as agendas
+    if persistent and agenda_context is None:
+        entries = agendas.recent_entries(app.db, chat_id, now)
+    else:
+        entries = (agenda_context or {}).get('entries', [])
     if bound_task_id is not None and bound_task_id not in by_id:
         return lambda: "這項任務已結束，請從 /task 選擇其他任務。"
     from . import preferences
@@ -167,6 +172,10 @@ async def prepare(app, text, *, update_id=None, chat_id=None, bound_task_id=None
         context['recent_study_agenda'] = recent_plan
     if agenda_context is not None:
         context['today_agenda'] = agenda_context
+    elif entries:
+        context['recent_agenda'] = {'date': now.date().isoformat(), 'entries': [
+            {k: entry.get(k) for k in ('title', 'start', 'end', 'task_id')} for entry in entries[:60]
+        ]}
     interpret_items = [
         {"id": item["id"], "position": position, **task_fields(item)}
         for position, item in enumerate(items, 1)
@@ -233,6 +242,8 @@ async def prepare(app, text, *, update_id=None, chat_id=None, bound_task_id=None
         elif literal_completed is not None:
             intent=Intent(action='task_complete' if literal_completed else 'clarify',task_ids=literal_completed,
                 question=None if literal_completed else '請用 /task 確認要完成的任務編號。',instruction=text)
+        elif (contextual := agendas.operation(text, items, entries, now, bound_task_id if agenda_context else None, recent, pending)):
+            intent = contextual
         elif matched_completed:
             intent = Intent(action='task_complete', task_ids=matched_completed,
                 target_selection='single' if len(matched_completed) == 1 else 'ambiguous', instruction=text,
@@ -489,7 +500,7 @@ async def prepare(app, text, *, update_id=None, chat_id=None, bound_task_id=None
                 preview_content=intent.content if intent.content not in {text, instruction, intent.title} else None)
             action = lambda: result
         elif intent.action == 'task_complete' and app.settings.enable_learning_calendar:
-            action = lambda: task_completion.complete(app.learning_calendar(), selected, intent.minutes, instruction, chat_id)
+            action = lambda: task_completion.complete(app.learning_calendar(), selected, intent.minutes, text, chat_id)
         elif intent.action == "task_complete":
             def action():
                 current = app.tasks.list_open(for_display=True)
@@ -529,9 +540,20 @@ async def prepare(app, text, *, update_id=None, chat_id=None, bound_task_id=None
                 # classifier result must still refer to the task it observed.
                 if app.edit_conflict(app.tasks.list_open(), selected):
                     return lambda: "任務已變更，請重新確認要做的操作。沒有調整行程。"
-                action = await app.prepare_message(f"/planedit {task_id} {instruction}", update_id=update_id)
+                cancelled = agendas.cancel_request(text)
+                if cancelled:
+                    from .gap_refill import keep_free
+                    from .study_reschedule import cancel_booking
+                    planner = app.learning_calendar()
+                    state = planner.get(task_id) or {}
+                    if state.get('status') != 'scheduled':
+                        return lambda: '這項任務沒有可取消的預約時段。'
+                    result = await cancel_booking(planner, selected, state, now, keep_gap=keep_free(text))
+                    action = lambda: result
+                else:
+                    action = await app.prepare_message(f"/planedit {task_id} {instruction}", update_id=update_id)
             elif intent.outcome == 'done' or task_completion.explicit_done(instruction):
-                action = lambda: task_completion.complete(app.learning_calendar(), selected, intent.minutes, instruction, chat_id)
+                action = lambda: task_completion.complete(app.learning_calendar(), selected, intent.minutes, text, chat_id)
             elif intent.minutes is None or intent.outcome is None:
                 if intent.outcome is not None:
                     return clarify('這次大概投入多久？可以用分鐘或小時說。', ids)

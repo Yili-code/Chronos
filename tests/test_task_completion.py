@@ -23,8 +23,13 @@ def booked(setup):
     planner.update(task['id'], lambda _: state)
     planner.db.mutate_task_action_state('learning:day:'+start.date().isoformat(), lambda _: {TOKEN:60})
     event = {'id':'future-event','etag':'v1','start':{'dateTime':start.isoformat()},
+        'end':{'dateTime':state['end']}, 'creator':{'email':planner.settings.calendar_account},
+        'organizer':{'self':True},
         'extendedProperties':{'private':{'chronosTask':str(task['id']),'chronosToken':TOKEN}}}
     calendar.event.return_value=event
+    async def delete(*args):
+        calendar.event.return_value = None
+    calendar.delete_event.side_effect = delete
     return planner, task, calendar, state, event
 
 
@@ -176,8 +181,13 @@ def test_completion_and_cleanup_follow_real_webhook_path(system,setup,monkeypatc
     planner=main.learning_calendar()
     planner.update(task['id'],lambda _: {'status':'scheduled','token':TOKEN,'event_id':'future',
         'start':start.isoformat(),'end':(start+timedelta(hours=1)).isoformat(),'snapshot':task_fields(task),'minutes':60})
-    calendar.event.return_value={'etag':'current','start':{'dateTime':start.isoformat()},
+    calendar.event.return_value={'id':'future','etag':'current','start':{'dateTime':start.isoformat()},
+        'end':{'dateTime':(start+timedelta(hours=1)).isoformat()}, 'creator':{'email':config.calendar_account},
+        'organizer':{'self':True},
         'extendedProperties':{'private':{'chronosTask':str(task['id']),'chronosToken':TOKEN}}}
+    async def delete(*args):
+        calendar.event.return_value = None
+    calendar.delete_event.side_effect = delete
     headers={'X-Telegram-Bot-Api-Secret-Token':'test-hook'}
     for index,text in enumerate(['剛複習完 DB ch2','可能三個小時吧，完整完成'],99001):
         payload={'update_id':index,'message':{'message_id':index,'chat':{'id':123},'text':text}}
@@ -237,3 +247,55 @@ def test_new_successful_request_also_retires_old_completion_followup(store,monke
     run('可能三個小時吧',update=2)
     mock.assert_awaited_once()
     assert main.learning_calendar().get(finished['id'])['feedback']['actual_minutes'] is None
+
+
+def test_unsolicited_completion_after_morning_push_refills_without_ai(system, setup, monkeypatch):
+    from chronos.evening_agenda import send_today_agenda
+
+    client, tasks, bot, config = system
+    _, _, calendar, _ = setup
+    config.enable_learning_calendar = config.learning_auto_accept = True
+    monkeypatch.setattr(main, 'google_calendar', calendar)
+    classifier = AsyncMock(side_effect=AssertionError('Literal completion must not require the model'))
+    monkeypatch.setattr(main.ai, 'classify_intent', classifier)
+    source = tasks.create('驗證創業構想')
+    candidate = tasks.create('整理訪談紀錄', timing={'estimated_minutes': 30})
+    today = datetime.now(config.tz).replace(hour=8, minute=0, second=0, microsecond=0)
+    start = today.replace(hour=13) + timedelta(days=(5 - today.weekday()) % 7 or 1)
+    end = start + timedelta(minutes=45)
+    planner = main.learning_calendar()
+    planner.update(source['id'], lambda _: {'status': 'scheduled', 'token': TOKEN, 'event_id': 'source-push',
+        'start': start.isoformat(), 'end': end.isoformat(), 'snapshot': task_fields(source), 'minutes': 45})
+    events = {'source-push': {'id': 'source-push', 'etag': 'v1', 'summary': source['title'],
+        'creator': {'email': config.calendar_account}, 'organizer': {'self': True},
+        'start': {'dateTime': start.isoformat()}, 'end': {'dateTime': end.isoformat()},
+        'extendedProperties': {'private': {'chronosTask': str(source['id']), 'chronosToken': TOKEN}}}}
+
+    async def get_event(event_id):
+        return events.get(event_id)
+
+    async def delete_event(event_id, etag):
+        del events[event_id]
+
+    async def insert(body):
+        events[body['id']] = body
+        return body
+
+    calendar.agenda.side_effect = lambda *args: list(events.values())
+    calendar.busy.return_value = []
+    calendar.event.side_effect = get_event
+    calendar.delete_event.side_effect = delete_event
+    calendar.insert.side_effect = insert
+    bot.send_message.return_value = {'ok': True, 'result': {'message_id': 100001}}
+    asyncio.run(send_today_agenda(main.db, calendar, bot, config, today))
+    payload = {'update_id': 99009, 'message': {'message_id': 99009, 'chat': {'id': 123},
+               'text': '驗證創業構想已提前完成'}}
+    headers = {'X-Telegram-Bot-Api-Secret-Token': 'test-hook'}
+    assert client.post('/telegram/webhook', headers=headers, json=payload).status_code == 200
+    assert main.db.get_task(source['id'])['status'] == 'done'
+    assert '【新安排】' in bot.send_message.await_args.args[1], bot.send_message.await_args.args[1]
+    assert planner.get(candidate['id'])['status'] == 'scheduled'
+    assert client.post('/telegram/webhook', headers=headers, json=payload).status_code == 200
+    classifier.assert_not_awaited()
+    calendar.delete_event.assert_awaited_once()
+    calendar.insert.assert_awaited_once()

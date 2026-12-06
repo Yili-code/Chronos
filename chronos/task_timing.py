@@ -15,6 +15,7 @@ class TaskTiming(BaseModel):
     uncertain: str | None = Field(default=None, max_length=2000)
     content: str | None = Field(default=None, max_length=2000)
     estimated_minutes: int | None = Field(default=None, strict=True, ge=1, le=10080)
+    allow_split: bool | None = Field(default=None, strict=True)
 
     @field_validator("scheduled", "event")
     @classmethod

@@ -211,8 +211,12 @@ async def send_today_agenda(db, calendar, telegram, settings, now=None):
     await calendar.verify_owner()
     start = datetime.combine(day, time.min, settings.tz)
     events = await calendar.agenda(start, start + timedelta(days=1))
-    parts = render_agenda(events, day, settings.tz, "今天", now=now)
-    fingerprint = sha256("\0".join(parts).encode("utf-8")).hexdigest()
+    from .agenda_context import bind, snapshot
+    groups = []
+    parts = render_agenda(events, day, settings.tz, "今天", now=now, event_groups=groups)
+    contexts = [snapshot(group, db, now, settings) for group in groups]
+    import json
+    fingerprint = sha256(json.dumps([parts, contexts], sort_keys=True).encode()).hexdigest()
     state = db.get_task_action_state(key)
 
     if state and state.get("status") in {"sending", "deleting", "uncertain"}:
@@ -268,6 +272,7 @@ async def send_today_agenda(db, calendar, telegram, settings, now=None):
             message_id = message.get("message_id")
             if not isinstance(message_id, int):
                 raise RuntimeError("Today's agenda send needs inspection; Telegram returned no message ID.")
+            bind(db, settings.telegram_chat_id, message_id, {"today_agenda": contexts[claimed["next_send"]]})
             await telegram.track_delivery(result, settings.telegram_chat_id, requires_reply=False,
                                           deadline=(start + timedelta(days=1)).timestamp())
             claimed = db.mutate_task_action_state(key, lambda old: {
@@ -287,5 +292,6 @@ async def send_today_agenda(db, calendar, telegram, settings, now=None):
     db.mutate_task_action_state(key, lambda old: {
         **old, "status": "sent", "claim": None, "expiry_managed": True,
         "old_message_ids": [], "next_delete": 0, "next_send": 0,
+        "entries": [entry for context in contexts for entry in context["entries"]],
     } if old and old.get("claim") == claim else old)
     return {"sent": len(parts), "changed": bool(state), "for_date": day.isoformat()}

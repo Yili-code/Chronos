@@ -222,9 +222,19 @@ async def reply(planner, context, instruction, now, update_id):
     if state["status"] == "scheduled":
         if is_question(instruction):
             return f"目前已安排「{task['title']}」｜{label(time_range(state, planner.settings.tz))}。"
-        if re.fullmatch(r"(?:/cancel|取消(?:這次)?安排|取消排程|取消)[。！! ]*", instruction):
+        from .agenda_context import operation
+        from .gap_refill import keep_free
+        intent = operation(instruction, planner.db.list_open_tasks(), [], now, task_id, None, None)
+        bare = re.fullmatch(r'(?:/cancel|取消(?:這次)?安排|取消排程|取消)[，,。！! ].*|(?:/cancel|取消(?:這次)?安排|取消排程|取消)',
+                            instruction)
+        if bare or (intent and intent.action == 'plan_edit' and intent.task_ids == [task_id]):
             from .study_reschedule import cancel_booking
-            return await cancel_booking(planner, task, state, now)
+            return await cancel_booking(planner, task, state, now, keep_gap=keep_free(instruction))
+        if intent and intent.action == 'task_complete' and intent.task_ids == [task_id]:
+            from .task_completion import complete
+            return complete(planner, task, intent.minutes, instruction)
+        if intent and intent.task_ids != [task_id]:
+            return '這則回覆與目前的行程項目不同，請另傳指令指定要操作的任務。'
         return await planner.revise(task_id, token, instruction, now, update_id=update_id)
     if not recovering and state["status"] not in {"proposed", "editing", "no_slot"}:
         return "這份安排已結束或正在核對，請查看 /plan。"
