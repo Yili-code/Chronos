@@ -32,7 +32,7 @@ def test_agenda_delivery_deduplicates_and_waits_until_evening(store):
     send()
     assert bot.send_message.await_count == 1
     text = bot.send_message.await_args.args[1]
-    assert "10/20 (Tue)" in text and "17:00–18:30 · 90 分鐘" in text
+    assert "10/20 (二)" in text and "17:00–18:30 · 90 分鐘" in text
     assert "&lt;Graphs&gt;" in text
     start, end = calendar.agenda.await_args.args
     assert start.isoformat() == "2026-10-20T00:00:00+08:00"
@@ -310,7 +310,7 @@ def test_today_two_line_format_shows_only_available_hashtags(store):
     ]
     parts = asyncio.run(tomorrow_agenda(calendar, config, datetime.fromisoformat("2026-10-24T17:33:00+08:00"),
                                         day_offset=0, db=store))
-    assert parts == ["<b>今天 · 10/24 (Sat)</b>\n\n"
+    assert parts == ["<b>今天 · 10/24 (六)</b>\n\n"
                      "18:00–19:00 · #DB &amp; Core\nStudy ISPM Chapter 2\n\n"
                      "19:05–21:05\nCodeforces Round 1129"]
 

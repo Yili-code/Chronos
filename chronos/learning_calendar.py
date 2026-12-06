@@ -245,7 +245,7 @@ class LearningCalendar:
             for task_id in task_ids:
                 state = states[task_id]
                 if state.get("status") in {"creating", "scheduled", "awaiting_feedback"}:
-                    return "A work block is already scheduled or awaiting an outcome. Use the existing card first.", False
+                    return "這項任務已在安排中、已排好或還在等進度回報，可以先用原本的卡片處理", False
             if active_state and active_state.get("status") == "creating":
                 return f"Calendar confirmation for task #{active} is in progress. Try again after it finishes.", False
             retired = list(queue.get("retire_message_ids", []))
