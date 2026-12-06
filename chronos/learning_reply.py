@@ -24,10 +24,15 @@ def stale(planner, task, state):
     ref={'task_id':task['id'],'session_token':state['token'],'snapshot':task_fields(task),
          'expires_at':(datetime.now(planner.settings.tz)+timedelta(minutes=10)).isoformat()}
     planner.db.mutate_task_action_state('learning:feedback-refresh:'+token,lambda _:ref)
-    changes='、'.join(label for field,label in [('title','名稱'),('due_at','期限'),('project','標籤'),('timing','時間或內容')] if task_fields(task).get(field)!=(state.get('snapshot') or {}).get(field))
-    return {'messages':[{'text':f'這則回報對應的任務{changes}已更新：{escape(task["title"])}。\n已退出舊回報，你可以繼續提出其他要求；若要回報目前這項任務，請按下方按鈕。',
+    current = ref['snapshot']
+    previous = state.get('snapshot') or {}
+    labels = {'title': '名稱', 'due_at': '期限', 'project': '標籤', 'timing': '時間或內容'}
+    changes = '、'.join(label for field, label in labels.items() if current.get(field) != previous.get(field))
+    title = escape(task['title'])
+    return {'messages':[{'text':f'「{title}」的{changes or "任務資料"}有更新，剛才的進度沒有記錄。'
+        '要補登的話，按「重新回報進度」，再輸入一次',
         'parse_mode':'HTML','learning_context_closed':True,'reply_markup':{'inline_keyboard':[[
-            {'text':'以目前內容重新回報','callback_data':f'learn:refreshfeedback:{task["id"]}:{token}'}]]}}]}
+            {'text':'重新回報進度','callback_data':f'learn:refreshfeedback:{task["id"]}:{token}'}]]}}]}
 
 
 def refresh(planner, task_id, token):
@@ -38,7 +43,7 @@ def refresh(planner, task_id, token):
         state=planner.get(task_id) or {}
         if (ref.get('task_id')!=task_id or ref.get('expires_at','')<=now.isoformat() or not task or task.get('status')!='open'
                 or task_fields(task)!=ref.get('snapshot') or state.get('token')!=ref.get('session_token') or state.get('status')!='awaiting_feedback'):
-            return '任務或回報狀態又有變更，請查看最新安排；這次沒有記錄進度。'
+            return '這個回報按鈕已經不能用了，剛才的進度沒有記錄。你可以用 /plan 查看最新安排'
         updated={k:v for k,v in state.items() if k!='partial_draft'}
         updated.update(snapshot=task_fields(task),previous_feedback_snapshot=state.get('previous_feedback_snapshot',state.get('snapshot')))
         planner.db._save_task_action_state(f'learning:task:{task_id}',updated)

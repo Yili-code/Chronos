@@ -51,20 +51,23 @@ def test_scheduling_requests_escape_stale_feedback_prompt(system,store,monkeypat
     assert '新的排程提案' in bot.send_message.await_args.args[1]
 
 
-def test_genuine_stale_answer_exits_context_and_requires_explicit_refresh(system,store,monkeypatch):
+@pytest.mark.parametrize(("title", "tag", "field"), [("Updated reading", None, "名稱"), ("Old reading", "database", "標籤")])
+def test_genuine_stale_answer_exits_context_and_requires_explicit_refresh(system,store,monkeypatch,title,tag,field):
     client,_,bot,config=system
     config.enable_learning_calendar=True
     monkeypatch.setattr(LearningCalendar,'tick',AsyncMock(return_value={}))
     task=main.tasks.create('Old reading')
     planner=main.learning_calendar()
     planner.update(task['id'],lambda _: {'status':'awaiting_feedback','token':TOKEN,'snapshot':task_fields(task)})
-    main.db.edit_task_with_undo(task['id'],'Updated reading',None,None,{})
+    main.db.edit_task_with_undo(task['id'],title,None,tag,{})
     main.db.mutate_task_action_state('learning:edit-chat:123',lambda _: {'task_id':task['id'],'token':TOKEN,'mode':'feedback',
         'expires_at':(datetime.now(config.tz)+timedelta(hours=2)).isoformat()})
     assert client.post('/telegram/webhook',headers={'X-Telegram-Bot-Api-Secret-Token':'test-hook'},json={
         'update_id':8102,'message':{'message_id':8102,'chat':{'id':123},'text':'讀了兩小時，到第20頁'}}).status_code==200
     assert not main.db.get_task_action_state('learning:edit-chat:123')
+    assert f'「{title}」的{field}有更新，剛才的進度沒有記錄' in bot.send_message.await_args.args[1]
     markup=bot.send_message.await_args.kwargs['reply_markup']
+    assert markup['inline_keyboard'][0][0]['text']=='重新回報進度'
     action,task_id,ref_token=markup['inline_keyboard'][0][0]['callback_data'].split(':')[1:]
     result=asyncio.run(planner.callback(action,int(task_id),ref_token,50))
     assert result['messages'][0]['learning_edit']['mode']=='feedback'
