@@ -10,16 +10,19 @@ def snapshot(events, db, now, settings):
         task_id = str(props.get('chronosTask', ''))
         task = db.get_task(int(task_id)) if re.fullmatch(r'[1-9][0-9]{0,18}', task_id) else None
         state = db.get_task_action_state('learning:task:' + task_id) if task else None
-        owned = (state and state.get('status') == 'scheduled' and event.get('id') and props.get('chronosToken')
+        owned = (state and event.get('id') and props.get('chronosToken')
                  and state.get('event_id') == event.get('id')
                  and state.get('token') == props.get('chronosToken')
                  and event.get('_calendar_id', 'primary') in {'primary', settings.calendar_id, settings.calendar_account})
+        status = state.get('status') if owned else None
+        completed = status in {'scheduled', 'awaiting_feedback'} and task.get('status') == 'done'
+        linked = status == 'scheduled' and task.get('status') == 'open'
         entries.append({'title': event.get('summary') or 'Untitled event',
                         'start': event.get('start', {}), 'end': event.get('end', {}),
-                        'event_id': event.get('id'), 'task_id': task['id'] if owned and task.get('status') == 'open' else None,
-                        **({'completed_task_id': task['id']} if owned and task.get('status') == 'done' else {}),
-                        'snapshot': task_fields(task) if owned else None,
-                        'plan': {key: state.get(key) for key in ('status', 'token', 'event_id', 'start', 'end')} if owned else None})
+                        'event_id': event.get('id'), 'task_id': task['id'] if linked else None,
+                        **({'completed_task_id': task['id']} if completed else {}),
+                        'snapshot': task_fields(task) if linked or completed else None,
+                        'plan': {key: state.get(key) for key in ('status', 'token', 'event_id', 'start', 'end')} if linked or completed else None})
     return {'date': now.date().isoformat(), 'entries': entries}
 
 
