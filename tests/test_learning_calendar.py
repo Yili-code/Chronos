@@ -1728,7 +1728,7 @@ def test_explicit_plan_preserves_booking_in_progress(setup):
     planner, task, calendar, _ = setup
     planner.update(task["id"], lambda old: {"status": "creating", "token": "locked"})
     planner.db.mutate_task_action_state("learning:proposal-queue", lambda old: {"active_task_id": task["id"]})
-    assert "already scheduled" in planner.request_proposal(task["id"])
+    assert "原本的卡片" in planner.request_proposal(task["id"])
     assert planner.get(task["id"])["token"] == "locked"
     calendar.insert.assert_not_awaited()
 

@@ -5,7 +5,6 @@ from hashlib import sha256
 import re
 from uuid import uuid4
 
-from .task_timing import display_date
 from .tasks import project_display_name
 
 
@@ -16,7 +15,7 @@ def render_agenda(events, day, tz, label="明天", db=None, now=None, show_task_
         begin=datetime.combine(day,time.min,tz)
         events=[*events,*hold_events(db,max(begin,(now or datetime.now(tz))),begin+timedelta(days=1))]
     if heading is None:
-        date = display_date(day.isoformat())
+        date = agenda_date(day)
         heading = f"<b>{date if compact else label + ' · ' + date}</b>"
     now = now or datetime.now(tz)
     project_aliases = None
@@ -94,14 +93,18 @@ def render_agenda(events, day, tz, label="明天", db=None, now=None, show_task_
     return parts
 
 
+def agenda_date(day):
+    weekday = "一二三四五六日"[day.weekday()]
+    return f"{day:%m/%d} ({weekday})"
+
+
 def is_full_day(start, end):
     return start.time() == time.min and end == start + timedelta(days=1)
 
 
 def render_window_agenda(events, start, end, tz, db=None):
     if is_full_day(start, end):
-        weekday = "一二三四五六日"[start.weekday()]
-        heading = f"<b>{start:%m/%d} ({weekday})</b>"
+        heading = f"<b>{agenda_date(start.date())}</b>"
     else:
         heading = f"<b>{start:%m/%d %H:%M}–{end:%m/%d %H:%M}</b>"
     if db is not None:
