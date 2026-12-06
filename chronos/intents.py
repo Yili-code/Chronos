@@ -106,6 +106,18 @@ async def prepare(app, text, *, update_id=None, chat_id=None, bound_task_id=None
     key = f"intent:clarify:{chat_id}"
     persistent = chat_id is not None and update_id is not None
     from . import replan_time
+    from . import task_focus
+    from .priority_reflow import named_request, requests_moves
+    if (persistent and app.settings.enable_learning_calendar and requests_moves(text)
+            and not task_focus.window(text, now)):
+        if request_date is not None and request_date < now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp():
+            return lambda: '請重新送出指示，並確認要保留的日期與時間。'
+        try:
+            result = await named_request(app.learning_calendar(), chat_id, text, update_id, now,
+                                         bound_task_id=bound_task_id)
+        except (AIError, CalendarError):
+            result = '目前無法核對指定時段。請稍後重試或查看原安排。'
+        return lambda: result
     if replan_time.SORT.fullmatch(replan_time.compact(text)):
         return lambda: app.message_bundle(
             {"text": app.task_list_text(), "parse_mode": "HTML"})
@@ -194,7 +206,6 @@ async def prepare(app, text, *, update_id=None, chat_id=None, bound_task_id=None
     reminder_items = [item for item in reminder_items if item.get("chat_id") == chat_id
                       and item.get("status") in {"active", "pending"}]
     bulletins = app.db.list_announcements() if persistent else []
-    from . import task_focus
     from . import task_references
     focus_request = task_focus.request(text, now)
     focus_target = None
@@ -437,7 +448,7 @@ async def prepare(app, text, *, update_id=None, chat_id=None, bound_task_id=None
                 return lambda: '請在已啟用排程的 Telegram 對話安排任務。'
             from . import task_slot
             result = await task_slot.preview(app.learning_calendar(), chat_id, selected,
-                instruction, update_id, now, start=intent.start, minutes=intent.minutes)
+                instruction, update_id, now, start=intent.start, minutes=intent.minutes, offer_conflicts=True)
             action = lambda: result
         elif intent.action == "task_create":
             if scheduling_window:

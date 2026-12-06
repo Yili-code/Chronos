@@ -165,7 +165,7 @@ async def apply(planner, task, state, now):
     current = {}
     tasks = {t["id"]: t for t in planner.db.list_open_tasks()}
     agenda = None
-    if state.get('task_reflow'):
+    if state.get('task_reflow') or state.get('priority'):
         begin = min(datetime.fromisoformat(value) for value in [
             state['start'], *(m['old_start'] for m in moves), *(m['start'] for m in [*moves, *additions])])
         end = max(datetime.fromisoformat(value) for value in [
@@ -202,6 +202,11 @@ async def apply(planner, task, state, now):
             if booking_locked(event, saved) or (not applied and not verified_booking(
                     event, planner.settings, move['task_id'], saved)):
                 raise ReflowReviewError('A Chronos booking is locked or changed. Prepare a fresh proposal.')
+        if state.get('priority'):
+            from .task_slot import priority_movable
+            if (applied or saved != state['priority_states'][str(move['task_id'])]
+                    or not priority_movable(event, tasks[move['task_id']], saved, planner.settings, now)):
+                raise ReflowReviewError('已審核的任務或行程有變更，請重新提出重排。')
         if state.get('study_revision') and not applied and saved != state['revision_states'][str(move['task_id'])]:
             raise ReflowReviewError('A study record changed. Prepare a fresh proposal.')
         current[move["event_id"]] = event
@@ -279,11 +284,15 @@ async def apply(planner, task, state, now):
             if i not in affected and saved.get('status') in pending_statuses and source.get('start') and source.get('end'):
                 pending.append(tuple(datetime.fromisoformat(source[k]) for k in ('start', 'end')))
         occupied = [*fixed, *reserved_windows(planner.db), *pending]
-        if state.get('task_reflow'):
+        if state.get('task_reflow') or state.get('priority'):
             from .planning_holds import windows as held_windows
             occupied.extend(held_windows(planner.db))
-            if state['task_reflow'] == 'exclude':
+            if state.get('task_reflow') == 'exclude':
                 occupied.append(tuple(datetime.fromisoformat(state[k]) for k in ('start', 'end')))
+        for hold in state.get('priority_holds', []):
+            a, b = (datetime.fromisoformat(hold[k]) for k in ('start', 'end'))
+            if overlaps(a, b, [*occupied, *class_windows(a.date(), planner.settings.tz, policy)]):
+                raise ReflowReviewError('保留時段的行程或課程已變更。')
         for item in [*moves, *additions]:
             a, b = (datetime.fromisoformat(item[k]) for k in ('start', 'end'))
             minutes = int((b-a).total_seconds()/60)
@@ -292,6 +301,8 @@ async def apply(planner, task, state, now):
                 load[a.date().isoformat()] -= minutes
             check_now = min(now, a - timedelta(minutes=10)) if state.get('task_slot') else now
             config=planner.settings.model_copy(update={'learning_start_hour':0,'learning_end_hour':24}) if state.get('owner_window') else planner.settings
+            if state.get('priority') and state.get('relax_target_hours') and item['task_id'] == state['slot_target']['task_id']:
+                config = config.model_copy(update={'learning_start_hour': 0, 'learning_end_hour': 24})
             if state.get('owner_window'):
                 from .study_constraints import approved_window
                 if not approved_window(state,a,b):raise ReflowReviewError('A reviewed slot is outside the owner window.')

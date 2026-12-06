@@ -1041,7 +1041,7 @@ async def telegram_webhook(request: Request, x_telegram_bot_api_secret_token: st
         await telegram.answer_callback_query(update.callback_query.id)
         return {"ok": True}
     if update.callback_query and (update.callback_query.data or "").startswith("learn:"):
-        matched = re.fullmatch(r"learn:(refreshfeedback|completecancel|adjustbooked|pick[0-2]|recover|rtiming|rexecution|rbusy|rforgot|rload|rlarge|rirrelevant|rprivate|rwrite|ragain|rshort|rdefer|rstop|rconfirm|rback|rwindow|rbook|split|splitconfirm|day[0-9]{8}|approve|edit|earlier|later|longer|shorter|postpone|more|lots|shuffle|manual|reject|retry|done|partial|skipped|makeup):(\d+):([a-f0-9]{32})", update.callback_query.data)
+        matched = re.fullmatch(r"learn:(refreshfeedback|completecancel|adjustbooked|pick[0-2]|reflow|reflowhours|keepbooked|recover|rtiming|rexecution|rbusy|rforgot|rload|rlarge|rirrelevant|rprivate|rwrite|ragain|rshort|rdefer|rstop|rconfirm|rback|rwindow|rbook|split|splitconfirm|day[0-9]{8}|approve|edit|earlier|later|longer|shorter|postpone|more|lots|shuffle|manual|reject|retry|done|partial|skipped|makeup):(\d+):([a-f0-9]{32})", update.callback_query.data)
         if not matched or source_message.message_id is None:
             raise HTTPException(status_code=400, detail="Invalid planning callback")
         receipt = db.get_update(update_id)
@@ -1050,10 +1050,11 @@ async def telegram_webhook(request: Request, x_telegram_bot_api_secret_token: st
                 reply = "Task planning is unavailable. No event was created."
             else:
                 try:
-                    if matched[1].startswith('pick'):
+                    if matched[1].startswith('pick') or matched[1] in {'reflow', 'reflowhours', 'keepbooked'}:
                         from .booked_options import select_slot
+                        choice = int(matched[1][-1]) if matched[1].startswith('pick') else matched[1]
                         reply = await select_slot(learning_calendar(), chat_id, source_message.message_id,
-                                                  int(matched[2]), matched[3], int(matched[1][-1]), update_id)
+                                                  int(matched[2]), matched[3], choice, update_id)
                     else:
                         reply = await learning_calendar().callback(matched[1], int(matched[2]), matched[3], source_message.message_id)
                 except CalendarError as error:
@@ -1068,16 +1069,18 @@ async def telegram_webhook(request: Request, x_telegram_bot_api_secret_token: st
                     db.mutate_task_action_state(f'learning:edit-chat:{chat_id}', lambda old:
                         {} if old and old.get('token') == matched[3] and old.get('mode') == 'recovery' else old)
             # Deliver the next view before removing the card that was acted on.
-            if matched[1] != "splitconfirm":
+            if (matched[1] != "splitconfirm" and not
+                    (matched[1] in {'reflow', 'reflowhours'} and db.get_task_action_state(f'learning:edit-chat:{chat_id}'))):
                 deleted = await telegram.request("deleteMessage", {
                     "chat_id": chat_id, "message_id": source_message.message_id,
                 })
                 if not deleted.get("ok"):
                     logger.warning("Could not remove the handled study notification")
-            try:
-                await learning_calendar().tick()
-            except CalendarError:
-                logger.warning("Study continuation proposal deferred to the scheduler")
+            if matched[1] not in {'reflow', 'reflowhours', 'keepbooked'}:
+                try:
+                    await learning_calendar().tick()
+                except CalendarError:
+                    logger.warning("Study continuation proposal deferred to the scheduler")
         return {"ok": True}
     if (not update.callback_query and settings.enable_learning_calendar
             and chat_id == settings.telegram_chat_id and source_message.text
@@ -1128,7 +1131,9 @@ async def telegram_webhook(request: Request, x_telegram_bot_api_secret_token: st
     learning_rerouted=False
     from .learning_reply import new_request as new_learning_request, cancel_request as cancel_learning_request
     study_cancel=cancel_learning_request(instruction)
-    if study_edit and new_learning_request(instruction) and not study_cancel:
+    from .priority_reflow import bound_request
+    priority_reply = bool(study_edit and study_edit.get('priority_start') and bound_request(instruction))
+    if study_edit and not priority_reply and new_learning_request(instruction) and not study_cancel:
         old_token=study_edit.get('token')
         db.mutate_task_action_state(pending_key,lambda old:{} if (old or {}).get('token')==old_token else old)
         study_edit=None
@@ -1157,7 +1162,12 @@ async def telegram_webhook(request: Request, x_telegram_bot_api_secret_token: st
                 db.mutate_task_action_state(pending_key, lambda old: {} if (old or {}).get("token") == study_edit["token"] else old)
             else:
                 try:
-                    if study_edit.get('mode') == 'recovery':
+                    if priority_reply:
+                        from .booked_options import select_slot
+                        reply = await select_slot(learning_calendar(), chat_id, study_edit['prompt_message_id'],
+                                                  study_edit['task_id'], study_edit['token'], 'reflow', update_id,
+                                                  instruction=instruction)
+                    elif study_edit.get('mode') == 'recovery':
                         from .session_recovery import respond
                         task = tasks.get_open_by_id(study_edit['task_id'])
                         reply = respond(learning_calendar(), task, study_edit['token'], 'rwrite', datetime.now(settings.tz), reason=instruction) if task else 'This task is no longer open.'
@@ -1169,9 +1179,9 @@ async def telegram_webhook(request: Request, x_telegram_bot_api_secret_token: st
                     reply = str(error)
                 state = learning_calendar().get(study_edit["task_id"])
                 closed = isinstance(reply,dict) and any(m.get('learning_context_closed') for m in reply.get('messages',[]))
-                if closed or study_edit.get("mode") == "booked" or (study_edit.get("mode") == "recovery" and (state or {}).get("recovery", {}).get("stage") != "reason") or not state or state.get("token") != study_edit["token"] or state["status"] != ("awaiting_resolution" if study_edit.get("mode") == "recovery" else "awaiting_feedback" if study_edit.get("mode") == "feedback" else "editing"):
+                if not priority_reply and (closed or study_edit.get("mode") == "booked" or (study_edit.get("mode") == "recovery" and (state or {}).get("recovery", {}).get("stage") != "reason") or not state or state.get("token") != study_edit["token"] or state["status"] != ("awaiting_resolution" if study_edit.get("mode") == "recovery" else "awaiting_feedback" if study_edit.get("mode") == "feedback" else "editing")):
                     db.mutate_task_action_state(pending_key, lambda old: {} if (old or {}).get("token") == study_edit["token"] else old)
-                else:
+                elif not priority_reply:
                     db.mutate_task_action_state(pending_key, lambda old: {**study_edit, "task_id": study_edit["task_id"],
                         "token": study_edit["token"], "expires_at": (datetime.now(settings.tz) + timedelta(hours=2)).isoformat()})
             if study_edit.get('mode') == 'recovery' and not update.edited_message:

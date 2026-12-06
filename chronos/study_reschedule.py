@@ -104,6 +104,7 @@ def drift_review(planner, task_id, state, task, saved, live, event, minutes, now
 async def reschedule(planner, task_id, token, instruction, now, *, update_id=None, review_id=None):
     from .learning_calendar import find_slot
     from .replan_time import compact, edit_time, window as parse_window
+    from .priority_reflow import permits_moves, requests_moves
     state = planner.get(task_id)
     task = next((t for t in planner.db.list_open_tasks() if t['id'] == task_id), None)
     if not task or not state or state.get('token') != token or state['status'] != 'scheduled':
@@ -133,6 +134,7 @@ async def reschedule(planner, task_id, token, instruction, now, *, update_id=Non
                 and instruction.strip().casefold() not in {'retry', '重試', '重试'}):
             return 'An earlier calendar edit needs reconciliation. Repeat its original request or send retry to check it first; this new request has not been applied.'
     window = None
+    direct_reflow = requests_moves(instruction)
     if not pending:
         live = bounds(event, planner.settings.tz)
         saved = tuple(datetime.fromisoformat(state[k]).astimezone(planner.settings.tz) for k in ('start', 'end'))
@@ -161,6 +163,9 @@ async def reschedule(planner, task_id, token, instruction, now, *, update_id=Non
                 day = match[1] if '-' in match[1] else f'{now.year}-{int(match[1].split("/")[0]):02d}-{int(match[1].split("/")[1]):02d}'
                 start = datetime.fromisoformat(day + 'T' + match[2].zfill(5)).replace(tzinfo=planner.settings.tz)
                 minutes = int(match[3]) if match[3] else state['minutes']
+            elif direct_reflow and (time_clause := re.match(r'^(.+?)[，,。]', instruction)) and (
+                    local_time := edit_time(time_clause[1], now, saved[0])) is not None:
+                start, minutes = local_time, state['minutes']
             elif (local_time := edit_time(instruction, now, saved[0])) is not None:
                 start, minutes = local_time, state['minutes']
                 if compact(instruction).endswith(('晚餐後', '晚餐后')):
@@ -171,7 +176,7 @@ async def reschedule(planner, task_id, token, instruction, now, *, update_id=Non
                 if planner.ai is None:
                     return 'Use /planedit ID MM/DD HH:MM minutes. The booking is unchanged.'
                 edit = await planner.ai.parse_schedule_edit(instruction, task, state, now)
-                if not edit.actionable:
+                if not edit.actionable or getattr(edit, 'operation', 'adjust') != 'adjust':
                     return 'Please specify a time, a clear time window or a duration. The booking is unchanged.'
                 if edit.timing == 'window':
                     window = (datetime.fromisoformat(edit.start), datetime.fromisoformat(edit.window_end))
@@ -185,12 +190,19 @@ async def reschedule(planner, task_id, token, instruction, now, *, update_id=Non
                     start = datetime.fromisoformat(edit.start if edit.timing == 'exact' else state['start'])
                 minutes = edit.minutes if edit.minutes is not None else state['minutes']
                 note = edit.progress_note or note
+                direct_reflow = direct_reflow or (permits_moves(instruction) and getattr(edit, 'move_conflicts', False))
             if start.tzinfo is None or not 10 <= minutes <= 180:
                 raise ValueError
             start = start.astimezone(planner.settings.tz)
             end = start + timedelta(minutes=minutes)
         except (ValueError, TypeError, OverflowError, AIError):
             return 'Could not interpret the time or duration. The booking is unchanged.'
+        if direct_reflow and (window or start != saved[0]):
+            from .task_slot import preview
+            chat_id = planner.settings.telegram_chat_id
+            return await preview(planner, chat_id, task, instruction, update_id or uuid4().hex, now,
+                                 start=start, minutes=minutes, period=window,
+                                 priority=True, execute=True, writer_held=True)
         pending = {'marker': uuid4().hex, 'etag': event['etag'], 'start': start.isoformat(),
                    'end': end.isoformat(), 'minutes': minutes, 'progress_note': note,
                    'request_digest': sha256(instruction.strip().encode()).hexdigest(),
@@ -224,8 +236,15 @@ async def reschedule(planner, task_id, token, instruction, now, *, update_id=Non
                          and overlaps(start, end, [bounds(e, planner.settings.tz)])]
             reason = ('與 ' + '、'.join(conflicts[:4]) + ' 重疊。') if conflicts else (
                 '指定時段不符合截止時間、工作時段、保留時段或每日工時限制。')
-            result = await adjustment_card(planner, task, state, now, requested_day=start.date())
             begin, stop = window or (start, end)
+            priority = (start, end) if conflicts and not window else None
+            if window:
+                from .priority_reflow import target_window
+                candidate = target_window(planner.settings, window, pending['minutes'])
+                if candidate and any(overlaps(*candidate, [busy_window]) for busy_window in busy):
+                    priority = candidate
+            result = await adjustment_card(planner, task, state, now, requested_day=start.date(),
+                                           priority=priority)
             if window:
                 reason = '指定範圍沒有符合工時與排程限制的空檔。'
             message = result['messages'][0]
