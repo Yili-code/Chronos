@@ -9,7 +9,7 @@ from .tasks import project_display_name
 
 
 def render_agenda(events, day, tz, label="明天", db=None, now=None, show_task_ids=False, *, heading=None,
-                  compact=False, show_project_tags=False, event_groups=None):
+                  compact=False, show_project_tags=False, event_groups=None, completed_rows=frozenset()):
     if db is not None and heading is None:
         from .planning_holds import events as hold_events
         begin=datetime.combine(day,time.min,tz)
@@ -26,7 +26,7 @@ def render_agenda(events, day, tz, label="明天", db=None, now=None, show_task_
             title = " ".join(title.split())
         props = event.get("extendedProperties", {}).get("private", {})
         token = props.get("chronosToken")
-        marker = None
+        marker = "✓ 已完成" if id(event) in completed_rows else None
         if db is not None and token:
             current = None
             state = db.get_task_action_state("learning:history:" + token) or {}
@@ -213,8 +213,12 @@ async def send_today_agenda(db, calendar, telegram, settings, now=None):
     events = await calendar.agenda(start, start + timedelta(days=1))
     from .agenda_context import bind, snapshot
     groups = []
-    parts = render_agenda(events, day, settings.tz, "今天", now=now, event_groups=groups)
-    contexts = [snapshot(group, db, now, settings) for group in groups]
+    context = snapshot(events, db, now, settings)
+    entries = {id(event): entry for event, entry in zip(events, context["entries"])}
+    completed = {key for key, entry in entries.items() if entry.get("completed_task_id")}
+    parts = render_agenda(events, day, settings.tz, "今天", now=now, event_groups=groups,
+                          completed_rows=completed)
+    contexts = [{"date": context["date"], "entries": [entries[id(event)] for event in group]} for group in groups]
     import json
     fingerprint = sha256(json.dumps([parts, contexts], sort_keys=True).encode()).hexdigest()
     state = db.get_task_action_state(key)

@@ -187,3 +187,22 @@ async def test_release_updates_source_and_reuses_gap(setup, monkeypatch, mode):
     assert planner.get(candidate['id'])['status'] == 'scheduled'
     assert len(events) == 2
     calendar.insert.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_morning_agenda_recognizes_completed_task_with_legacy_booking(setup):
+    planner, task, calendar, telegram = setup
+    now = datetime(2026, 10, 19, 8, tzinfo=planner.settings.tz)
+    _, event = make_booking(planner, task, now + timedelta(hours=3), now + timedelta(hours=4))
+    planner.db.complete_task(task['id'], now - timedelta(days=1))
+    calendar.agenda.return_value = [event]
+    telegram.send_message.return_value = {'ok': True, 'result': {'message_id': 122}}
+    await send_today_agenda(planner.db, calendar, telegram, planner.settings, now)
+    assert '已完成' in telegram.send_message.await_args.args[1]
+    entries = agenda_context.recent_entries(planner.db, planner.settings.telegram_chat_id, now)
+    assert entries[0]['completed_task_id'] == task['id']
+    assert entries[0]['task_id'] is None
+    report = f'{task["title"]}已提前完成'
+    assert '先前已標記完成' in agenda_context.completed_reply(planner.db, report, entries, [], now)
+    assert agenda_context.completed_reply(planner.db, report, entries, [task], now) is None
+    calendar.delete_event.assert_not_awaited()
