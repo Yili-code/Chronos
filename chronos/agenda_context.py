@@ -17,6 +17,7 @@ def snapshot(events, db, now, settings):
         entries.append({'title': event.get('summary') or 'Untitled event',
                         'start': event.get('start', {}), 'end': event.get('end', {}),
                         'event_id': event.get('id'), 'task_id': task['id'] if owned and task.get('status') == 'open' else None,
+                        **({'completed_task_id': task['id']} if owned and task.get('status') == 'done' else {}),
                         'snapshot': task_fields(task) if owned else None,
                         'plan': {key: state.get(key) for key in ('status', 'token', 'event_id', 'start', 'end')} if owned else None})
     return {'date': now.date().isoformat(), 'entries': entries}
@@ -78,6 +79,8 @@ async def prepare(app, context, text, *, chat_id, update_id):
     if selected is not None:
         bound = selected.get('task_id')
         if bound is None and changing:
+            if reply := completed_reply(app.db, text, [selected], app.tasks.list_open(), app.datetime.now(app.settings.tz)):
+                return lambda: reply
             return lambda: ('這一列是未連結任務的 Calendar 活動，目前不支援從 /today 直接修改、取消或標記完成。'
                             '請到 Calendar 操作；沒有變更。')
     elif changing and len(context['entries']) > 1:
@@ -149,15 +152,12 @@ def operation(text, tasks, entries, now, bound, recent, pending):
     """Fast path for explicit reports and cancellation. The classifier handles other phrasing."""
     from .intents import Intent
     from .task_completion import reported_minutes
-    from .task_references import completion_blocked, nonoperative
+    from .task_references import nonoperative
 
     first = re.split(r'[，,。；;\n]', text.strip(), maxsplit=1)[0]
     if not first or nonoperative(text) or re.search(r'[？?]|請問|如何|怎麼|翻譯|假設|如果|不要.{0,6}取消', first):
         return None
-    complete = bool((re.search(r'(?:完成了?|做完了?|finished|completed)$', first, re.I)
-                     or re.match(r'^(?:我)?(?:剛剛|剛才|已經|已|提前)+(?:完成|做完)', first))
-                    and not completion_blocked(text)
-                    and not re.search(r'部分|一半|還剩|順便|然後|並且', first))
+    complete = completion_report(first, text)
     cancelled = cancel_request(first)
     if (not complete and not cancelled) or re.search(r'全部|全都|都完成|順便|以及|和.{1,20}一起|\b(?:all|both)\b', first, re.I):
         return None
@@ -177,3 +177,28 @@ def operation(text, tasks, entries, now, bound, recent, pending):
     return Intent(action='task_complete' if complete else 'plan_edit', task_ids=ids,
                   target_selection='single' if len(ids) == 1 else 'ambiguous',
                   instruction=text, minutes=reported_minutes(text) if complete else None)
+
+
+def completion_report(first, text):
+    from .task_references import completion_blocked
+
+    return bool((re.search(r'(?:完成了?|做完了?|finished|completed)$', first, re.I)
+                 or re.match(r'^(?:我)?(?:剛剛|剛才|已經|已|提前)+(?:完成|做完)', first))
+                and not completion_blocked(text)
+                and not re.search(r'部分|一半|還剩|順便|然後|並且|[？?]', first))
+
+
+def completed_reply(db, text, entries, open_tasks, now):
+    from html import escape
+
+    first = re.split(r'[，,。；;\n]', text.strip(), maxsplit=1)[0]
+    if not completion_report(first, text):
+        return None
+    hits = named_entries(first, [*entries, *({'title': task['title'], 'task_id': task['id']}
+                                          for task in open_tasks)], now)
+    if len(hits) != 1 or not (task_id := hits[0].get('completed_task_id')):
+        return None
+    task = db.get_task(task_id)
+    if task and task.get('status') == 'done':
+        return f'「{escape(task["title"])}」先前已標記完成。行程表上顯示的是原訂 Calendar 時段。'
+    return None

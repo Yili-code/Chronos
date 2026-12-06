@@ -162,6 +162,8 @@ async def prepare(app, text, *, update_id=None, chat_id=None, bound_task_id=None
         entries = (agenda_context or {}).get('entries', [])
     if bound_task_id is not None and bound_task_id not in by_id:
         return lambda: "這項任務已結束，請從 /task 選擇其他任務。"
+    if (reply := agendas.completed_reply(app.db, text, entries, items, now)):
+        return lambda: app.message_bundle({"text": reply, "parse_mode": "HTML"})
     from . import preferences
     saved_preferences = preferences.read(app.db, chat_id) if persistent else {}
     context = {"bound_task_id": bound_task_id, "clarification": pending,
